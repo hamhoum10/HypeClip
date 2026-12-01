@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0d12">
+  <title>HypeClip</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="icon.svg" alt=""> HypeClip</div>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="live" aria-selected="true"><span class="ico">●</span>Live</button>
+      <button role="tab" data-tab="offline"><span class="ico">⟲</span>Replay</button>
+      <button role="tab" data-tab="recap"><span class="ico">▦</span>Recap <b class="badge" id="clipBadge" hidden></b></button>
+      <button role="tab" data-tab="settings"><span class="ico">⚙</span>Settings</button>
+    </nav>
+  </header>
+
+  <div id="toolWarn" class="warn" hidden></div>
+
+  <main>
+    <!-- LIVE -->
+    <section id="tab-live" class="panel">
+      <div id="liveIdle">
+        <h1>Clip a live stream</h1>
+        <p class="sub">HypeClip watches the chat. When it moves <b><span class="thrVal">150</span>% faster</b> than its average, something just happened — so it saves a clip.</p>
+        <button class="big-btn" id="liveOpen"><span class="rec-dot"></span>Start live clipping</button>
+        <form id="liveForm" class="url-form" hidden>
+          <label for="liveUrl">Twitch channel link</label>
+          <div class="row">
+            <input id="liveUrl" type="url" inputmode="url" placeholder="https://twitch.tv/channelname" autocomplete="off" required>
+            <button type="button" class="ghost" id="livePaste">Paste</button>
+          </div>
+          <button class="primary" type="submit">Start</button>
+          <p class="err" id="liveErr"></p>
+        </form>
+      </div>
+
+      <div id="liveRun" hidden>
+        <div class="live-head">
+          <div>
+            <div class="pill"><span class="rec-dot blink"></span>LIVE</div>
+            <h2 id="liveChannel"></h2>
+            <p class="sub" id="liveStatus"></p>
+          </div>
+          <button class="danger" id="liveStop">Stop</button>
+        </div>
+        <div class="stats">
+          <div><b id="statNow">0</b><span>messages / <span class="winVal">10</span>s now</span></div>
+          <div><b id="statAvg">–</b><span>average</span></div>
+          <div><b id="statTrig">–</b><span>clip at</span></div>
+          <div><b id="statClips">0</b><span>clips</span></div>
+        </div>
+        <div class="chart-box"><canvas id="liveChart"></canvas>
+          <div class="legend"><i class="l-now"></i>chat now <i class="l-avg"></i>average <i class="l-trig"></i>clip line</div>
+        </div>
+        <ul class="log" id="liveLog"></ul>
+      </div>
+    </section>
+
+    <!-- OFFLINE -->
+    <section id="tab-offline" class="panel" hidden>
+      <h1>Clip a replay</h1>
+      <p class="sub">Paste a past stream. HypeClip reads the whole chat replay, finds every hype moment and cuts the clips.</p>
+      <form id="offForm" class="url-form">
+        <label for="offUrl">Replay link</label>
+        <div class="row">
+          <input id="offUrl" type="url" inputmode="url" placeholder="https://youtube.com/watch?v=…  or  https://twitch.tv/videos/…" autocomplete="off" required>
+          <button type="button" class="ghost" id="offPaste">Paste</button>
+        </div>
+        <div id="chatFileRow" hidden>
+          <label for="chatFile">Chat file <span class="muted">(needed for Twitch)</span></label>
+          <input id="chatFile" type="file" accept=".json,.txt,.csv,.log">
+          <p class="hint">Export the replay chat as JSON with <a href="https://github.com/lay295/TwitchDownloader" target="_blank" rel="noopener">TwitchDownloader</a> (Chat Download → JSON), then pick the file here.</p>
+        </div>
+        <button class="primary" type="submit">Find the clips</button>
+        <p class="err" id="offErr"></p>
+      </form>
+      <div id="jobs"></div>
+    </section>
+
+    <!-- RECAP -->
+    <section id="tab-recap" class="panel" hidden>
+      <div class="recap-head">
+        <h1>Recap</h1>
+        <div class="filters" role="group" aria-label="Filter clips">
+          <button data-filter="all" class="on">All</button>
+          <button data-filter="live">Live</button>
+          <button data-filter="offline">Replay</button>
+        </div>
+      </div>
+      <div id="clipGrid" class="grid"></div>
+      <p class="empty" id="clipEmpty">No clips yet. Start Live or Replay mode and they will show up here.</p>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="tab-settings" class="panel" hidden>
+      <h1>Settings</h1>
+      <form id="setForm" class="settings">
+        <div class="set big">
+          <label for="s-thresholdPct">Clip when chat is faster than average by</label>
+          <div class="range-row"><input type="range" id="s-thresholdPct" min="10" max="1000" step="10"><output data-for="thresholdPct"></output><span>%</span></div>
+          <p class="hint">Lower = more clips (more false alarms). Higher = only the biggest moments. 100% means chat is twice as fast as usual.</p>
+        </div>
+        <div class="set"><label for="s-beforeSec">Seconds before the moment</label><input type="number" id="s-beforeSec" min="3" max="120"><p class="hint">Chat reacts after something happens, so most of the clip is before.</p></div>
+        <div class="set"><label for="s-afterSec">Seconds after</label><input type="number" id="s-afterSec" min="0" max="60"></div>
+        <div class="set"><label for="s-windowSec">Measure chat over (seconds)</label><input type="number" id="s-windowSec" min="3" max="60"></div>
+        <div class="set"><label for="s-baselineSec">Average taken over the last (seconds)</label><input type="number" id="s-baselineSec" min="30" max="900"></div>
+        <div class="set"><label for="s-minMessages">Ignore spikes with fewer messages than</label><input type="number" id="s-minMessages" min="1" max="1000"><p class="hint">Stops tiny chats from clipping on 3 messages.</p></div>
+        <div class="set"><label for="s-cooldownSec">Wait between clips (seconds)</label><input type="number" id="s-cooldownSec" min="5" max="600"></div>
+        <div class="set toggle"><label for="s-vertical">Vertical 9:16 clips <span class="muted">(TikTok, Shorts, Reels)</span></label><input type="checkbox" id="s-vertical"></div>
+        <div class="set-actions">
+          <button type="button" class="ghost" id="setReset">Reset to defaults</button>
+          <span class="saved" id="setSaved">Saved</span>
+        </div>
+        <p class="hint">Changes apply to the next live session or replay you start.</p>
+      </form>
+      <div class="phone" id="phoneBox" hidden>
+        <h3>Use it on your phone</h3>
+        <p class="hint">On the same Wi-Fi, open:</p>
+        <ul id="lanList"></ul>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="shareDlg">
+    <form method="dialog">
+      <h3>Share clip</h3>
+      <p class="muted" id="shareTitle"></p>
+      <div class="share-grid">
+        <button type="button" id="shNative" hidden>📤 Share…</button>
+        <a id="shDownload" download>⬇ Download video</a>
+        <button type="button" id="shCopy">🔗 Copy moment link</button>
+        <a id="shX" target="_blank" rel="noopener">𝕏 Post on X</a>
+        <a id="shReddit" target="_blank" rel="noopener">Reddit</a>
+        <a id="shWhatsapp" target="_blank" rel="noopener">WhatsApp</a>
+        <a id="shTelegram" target="_blank" rel="noopener">Telegram</a>
+        <a href="https://www.tiktok.com/upload" target="_blank" rel="noopener">TikTok upload</a>
+        <a href="https://www.youtube.com/upload" target="_blank" rel="noopener">YouTube upload</a>
+        <a href="https://www.instagram.com/" target="_blank" rel="noopener">Instagram</a>
+      </div>
+      <p class="hint" id="shareHint">Video sites need the file itself: download it, then upload it in the app. On a phone, “Share…” sends the video straight to TikTok, Instagram, etc.</p>
+      <button class="primary" value="close">Done</button>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

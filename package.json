@@ -1,0 +1,12 @@
+{
+  "name": "hypeclip",
+  "version": "0.1.0",
+  "description": "Automatically clips the hype moments of a stream by watching how fast chat is moving.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}
