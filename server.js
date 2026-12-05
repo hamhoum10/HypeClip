@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { SpikeDetector, analyzeReplay, DEFAULT_SETTINGS } from './lib/detector.js';
 import { tools, videoInfo, cutFromReplay, makeThumbnail, LiveRecorder } from './lib/media.js';
 import { parseUrl, twitchLiveChat, youtubeReplayChat, parseChatFile } from './lib/chat.js';
+import { createAuth } from './lib/auth.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = process.env.HYPECLIP_DATA || path.join(ROOT, 'data');
@@ -22,6 +23,9 @@ fs.mkdirSync(WORK_DIR, { recursive: true });
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 const writeJson = (f, v) => { fs.writeFileSync(f + '.tmp', JSON.stringify(v, null, 2)); fs.renameSync(f + '.tmp', f); };
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
+const auth = createAuth(DATA);
+// Pages anyone may load, so the login screen can show.
+const PUBLIC_FILES = new Set(['/login.html', '/style.css', '/icon.svg', '/manifest.webmanifest']);
 const CLIPS_FILE = path.join(DATA, 'clips.json');
 
 let settings = { ...DEFAULT_SETTINGS, ...readJson(SETTINGS_FILE, {}) };
@@ -48,7 +52,14 @@ function cleanSettings(input) {
 // ---------- live updates (Server-Sent Events) ----------
 
 const listeners = new Set();
+// The same updates are also kept in a short buffer for clients that can't
+// receive a stream (Cloudflare quick tunnels hold streamed responses back):
+// they ask /api/poll?since=<seq> every couple of seconds instead.
+const recent = [];
+let eventSeq = 0;
 function emit(type, data) {
+  recent.push({ seq: ++eventSeq, type, data });
+  if (recent.length > 3000) recent.shift();
   const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of listeners) res.write(msg);
 }
@@ -325,7 +336,25 @@ const safeName = (s) => s.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
+  // Basic hardening for when this is reachable from the internet.
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
   try {
+    if (p === '/api/login' && req.method === 'POST') {
+      const r = auth.login(req, res, (await readBody(req, 10000)).password);
+      return send(res, r.ok ? 200 : r.status, r.ok ? { ok: true } : { error: r.error });
+    }
+    if (p === '/api/logout' && req.method === 'POST') { auth.logout(req, res); return send(res, 200, { ok: true }); }
+    if (p === '/api/whoami') return send(res, 200, { local: auth.isLocal(req), passwordSet: auth.hasPassword(), allowed: !auth.check(req) });
+    if (!PUBLIC_FILES.has(p)) {
+      const why = auth.check(req);
+      if (why) {
+        if (p.startsWith('/api/') || p.startsWith('/media/')) return send(res, 401, { error: why === 'no-password' ? 'Remote access is off until a password is set on the PC (npm run set-password).' : 'Please log in.', login: true });
+        res.writeHead(302, { Location: '/login.html', 'Cache-Control': 'no-store' });
+        return res.end();
+      }
+    }
     if (p === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       res.write(`event: hello\ndata: ${JSON.stringify({ live: liveState(), history: Object.fromEntries([...lives].map(([id, x]) => [id, x.history])) })}\n\n`);
@@ -333,6 +362,14 @@ const server = http.createServer(async (req, res) => {
       const ping = setInterval(() => res.write(': ping\n\n'), 20000);
       req.on('close', () => { listeners.delete(res); clearInterval(ping); });
       return;
+    }
+    if (p === '/api/poll' && req.method === 'GET') {
+      const since = Number(url.searchParams.get('since')) || 0;
+      // First call, or this client fell too far behind: send a fresh starting point.
+      if (!since || !recent.length || since < recent[0].seq - 1 || since > eventSeq) {
+        return send(res, 200, { seq: eventSeq, reset: true, hello: { live: liveState(), history: Object.fromEntries([...lives].map(([id, x]) => [id, x.history])) } });
+      }
+      return send(res, 200, { seq: eventSeq, events: recent.filter((e) => e.seq > since).map(({ type, data }) => ({ type, data })) });
     }
     if (p === '/api/status' && req.method === 'GET') {
       return send(res, 200, {
@@ -413,6 +450,7 @@ server.listen(PORT, '0.0.0.0', () => {
   for (const u of lanUrls()) console.log(`  on your phone (same Wi-Fi):  ${u}`);
   if (!tools.ffmpeg) console.log('! ffmpeg not found — clips cannot be made. Install it from https://ffmpeg.org');
   if (!tools.ytdlp) console.log('! yt-dlp not found — run: pip install -U yt-dlp');
+  if (!auth.hasPassword()) console.log('! No password set: HypeClip only works on this PC. To use it from your phone or online, run: npm run set-password');
   if (!tools.python) console.log('! Python + OpenCV not found — vertical clips will not get the facecam on top. Run: pip install "opencv-python-headless<5"');
 });
 

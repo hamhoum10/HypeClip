@@ -21,7 +21,22 @@ Needs on the computer that runs it:
 npm start
 ```
 
-Open http://localhost:5177. To use it from your phone, open the address printed at startup (also shown in Settings) while the phone is on the same Wi-Fi. There is no login, so only run it on a network you trust.
+Open http://localhost:5177. To use it from your phone on the same Wi-Fi, set a password (`npm run set-password`) and open the address printed at startup (also shown in Settings). To use it from anywhere, see *Use it online* below.
+
+## Use it online (from your phone, anywhere)
+
+HypeClip stays on your PC; a free Cloudflare quick tunnel gives it a public `https://` address.
+
+1. Install the tunnel once: `winget install Cloudflare.cloudflared` (then open a new terminal).
+2. Set a password once: `npm run set-password`
+3. Start it: `npm run online`. It prints an address like `https://some-words.trycloudflare.com`. Open that on your phone and log in.
+
+- Keep the window open and the PC awake: closing it (or the PC sleeping) takes HypeClip offline.
+- The address changes every time you start it (that's how free quick tunnels work). For a fixed address you'd need a Cloudflare account with your own domain.
+- On the PC itself (http://localhost:5177) you never need to log in. Everyone else does, on Wi-Fi too. Without a password, HypeClip refuses all remote access.
+- Wrong passwords lock that address out for a minute, then longer each time. Change the password any time with `npm run set-password`; that logs out every other device.
+- Over the tunnel, live charts update every 2 seconds instead of instantly (Cloudflare holds streamed updates back on free tunnels, so the app asks for them instead).
+- Because it's https, the phone's **Share…** button can send clips straight to TikTok, Instagram, etc.
 
 ## What works with what
 

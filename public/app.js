@@ -5,6 +5,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json' }, body: opts.body && JSON.stringify(opts.body) });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.login) { location.replace('/login.html'); throw new Error(data.error); }
   if (!res.ok) throw new Error(data.error || 'Something went wrong');
   return data;
 }
@@ -403,6 +404,11 @@ async function init() {
     $('#toolWarn').hidden = false;
     $('#toolWarn').textContent = `Missing on the computer running HypeClip: ${miss.join(' and ')}. Clips can't be made until it's installed (see README).`;
   }
+  const who = await api('/api/whoami');
+  if (!who.local) {
+    $('#logoutBox').hidden = false;
+    $('#logoutBtn').addEventListener('click', async () => { await api('/api/logout', { method: 'POST' }); location.replace('/login.html'); });
+  }
   if (s.lan?.length) { $('#phoneBox').hidden = false; $('#lanList').innerHTML = s.lan.map((u) => `<li>${esc(u)}</li>`).join(''); }
   state.clips = await api('/api/clips');
   if (!localStorage.seenClips) state.seen = state.clips.length;
@@ -410,20 +416,51 @@ async function init() {
   for (const j of [...s.jobs].reverse()) { state.jobs.set(j.id, j); renderJob(j); }
   renderLive(s.live);
 
-  const es = new EventSource('/api/events');
-  es.addEventListener('hello', (e) => {
-    const d = JSON.parse(e.data);
-    renderLive(d.live);
-    for (const [id, h] of Object.entries(d.history || {})) { const x = sessions.get(id); if (x) { x.history = h.map((p) => ({ id, ...p })); drawSession(x); } }
+  listenForUpdates({
+    hello: (d) => {
+      renderLive(d.live);
+      for (const [id, h] of Object.entries(d.history || {})) { const x = sessions.get(id); if (x) { x.history = h.map((p) => ({ id, ...p })); drawSession(x); } }
+    },
+    tick: onTick,
+    live: renderLive,
+    log: (d) => logLine(d.id, d.text, d.hype ? 'hype' : ''),
+    job: (j) => { state.jobs.set(j.id, j); renderJob(j); },
+    clip: upsertClip,
+    'clip-deleted': ({ id }) => { state.clips = state.clips.filter((c) => c.id !== id); renderClips(); },
+    settings: fillSettings,
   });
-  es.addEventListener('tick', (e) => onTick(JSON.parse(e.data)));
-  es.addEventListener('live', (e) => renderLive(JSON.parse(e.data)));
-  es.addEventListener('log', (e) => { const d = JSON.parse(e.data); logLine(d.id, d.text, d.hype ? 'hype' : ''); });
-  es.addEventListener('job', (e) => { const j = JSON.parse(e.data); state.jobs.set(j.id, j); renderJob(j); });
-  es.addEventListener('clip', (e) => upsertClip(JSON.parse(e.data)));
-  es.addEventListener('clip-deleted', (e) => { const { id } = JSON.parse(e.data); state.clips = state.clips.filter((c) => c.id !== id); renderClips(); });
-  es.addEventListener('settings', (e) => fillSettings(JSON.parse(e.data)));
 
   showTab(['live', 'offline', 'recap', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'live');
 }
+// Live updates: a stream (instant) when it gets through, otherwise ask every
+// 2 s. Cloudflare's free quick tunnel holds streams back, so over the public
+// address the app falls back to asking.
+function listenForUpdates(handlers) {
+  const es = new EventSource('/api/events');
+  let streaming = false;
+  for (const type of Object.keys(handlers)) {
+    es.addEventListener(type, (e) => { streaming = true; handlers[type](JSON.parse(e.data)); });
+  }
+  setTimeout(() => {
+    if (streaming) return;
+    es.close();
+    let since = 0;
+    const poll = async () => {
+      try {
+        const r = await api('/api/poll?since=' + since);
+        if (r.reset) {
+          // Catch up on clips that may have changed meanwhile, then start from here.
+          if (since) { state.clips = await api('/api/clips'); renderClips(); }
+          handlers.hello(r.hello);
+        } else {
+          for (const ev of r.events) handlers[ev.type]?.(ev.data);
+        }
+        since = r.seq;
+      } catch { /* offline for a moment: try again */ }
+      setTimeout(poll, document.hidden ? 6000 : 2000);
+    };
+    poll();
+  }, 4000);
+}
+
 init().catch((e) => { document.body.insertAdjacentHTML('afterbegin', `<div class="warn">Can't reach the HypeClip server: ${esc(e.message)}</div>`); });
