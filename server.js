@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createJudge, describeMoment, analyzeReplay, DEFAULT_SETTINGS } from './lib/detector.js';
 import { TAG_LABELS } from './lib/signals.js';
 import { LiveSignals } from './lib/livesignals.js';
+import { transcribe, whisperPaths } from './lib/transcribe.js';
 import { analyzerStatus, analyzeAudio, analyzeFaces, stopAnalyzer } from './lib/analyzer.js';
 import { tools, ffmpeg, videoInfo, cutFromReplay, cutFromHls, hlsReplayInput, makeThumbnail, LiveRecorder, detectFacecam, ytdlp } from './lib/media.js';
 import { parseUrl, twitchLiveChat, youtubeLiveChat, kickLiveChat, youtubeReplayChat, twitchReplayChat, twitchDownloaderPath, parseChatFile } from './lib/chat.js';
@@ -118,52 +119,109 @@ function removeClipFiles(clip) {
   }
 }
 
-// Burn a caption into a clip. The browser draws the caption as a picture the
-// size of the video (so emojis and fonts look exactly like the preview); we lay
-// it over the clip without a caption, which is kept for editing again later.
-async function setCaption(clip, caption, png) {
+// Burn a caption and/or transcript into a clip. The browser draws them as
+// pictures the size of the video (so emojis and fonts look exactly like the
+// preview): one picture, or one per stretch of time when the transcript
+// changes. We lay them over the clip without captions, which is kept for
+// editing again later.
+async function setCaption(clip, caption, subs, frames) {
   const rm = (f) => { if (f) try { fs.rmSync(path.join(CLIPS_DIR, f), { force: true }); } catch { /* in use */ } };
   const plain = { file: clip.plainFile || clip.file, thumb: clip.plainThumb || clip.thumb };
   const old = clip.plainFile ? { file: clip.file, thumb: clip.thumb } : null;
-  if (!caption) {
+  if (!caption && !subs) {
     if (!old) return clip;
     Object.assign(clip, plain, { size: fs.statSync(path.join(CLIPS_DIR, plain.file)).size });
-    delete clip.plainFile; delete clip.plainThumb; delete clip.caption;
+    delete clip.plainFile; delete clip.plainThumb; delete clip.caption; delete clip.subs;
   } else {
-    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(png || '');
-    if (!m) throw new Error('Missing caption picture.');
+    if (!Array.isArray(frames) || !frames.length || frames.length > 600) throw new Error('Missing caption pictures.');
     const name = `${clip.id}-c${Date.now().toString(36)}`;
-    const overlay = path.join(WORK_DIR, name + '.png');
-    fs.mkdirSync(WORK_DIR, { recursive: true });
-    fs.writeFileSync(overlay, Buffer.from(m[1], 'base64'));
+    const dir = path.join(WORK_DIR, name);
+    fs.mkdirSync(dir, { recursive: true });
     const out = path.join(CLIPS_DIR, name + '.mp4');
     try {
-      await withEncodeSlot(() => ffmpeg(['-i', path.join(CLIPS_DIR, plain.file), '-i', overlay,
-        '-filter_complex', '[1:v][0:v]scale2ref[c][v];[v][c]overlay=0:0:format=auto[o]', '-map', '[o]', '-map', '0:a?',
+      // A concat list shows each picture for its stretch of time.
+      let list = 'ffconcat version 1.0\n';
+      frames.forEach((f, i) => {
+        const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(f?.png || '');
+        if (!m) throw new Error('Bad caption picture.');
+        fs.writeFileSync(path.join(dir, `${i}.png`), Buffer.from(m[1], 'base64'));
+        const dur = i === frames.length - 1 ? clip.duration + 5 : Math.max(0.04, (+frames[i + 1].t0 || 0) - (+f.t0 || 0));
+        list += `file '${i}.png'\nduration ${dur.toFixed(3)}\n`;
+      });
+      list += `file '${frames.length - 1}.png'\n`;
+      fs.writeFileSync(path.join(dir, 'list.txt'), list);
+      await withEncodeSlot(() => ffmpeg(['-i', path.join(CLIPS_DIR, plain.file), '-f', 'concat', '-i', path.join(dir, 'list.txt'),
+        '-filter_complex', '[1:v][0:v]scale2ref[c][v];[v][c]overlay=0:0:format=auto:shortest=0:eof_action=repeat[o]', '-map', '[o]', '-map', '0:a?',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', out]));
     } catch (e) {
       rm(name + '.mp4');
       throw new Error('Could not add the caption: ' + e.message.split('\n').pop());
     } finally {
-      fs.rmSync(overlay, { force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
     }
     const thumb = (await makeThumbnail(out, path.join(CLIPS_DIR, name + '.jpg'))) ? name + '.jpg' : plain.thumb;
-    Object.assign(clip, { file: name + '.mp4', thumb, plainFile: plain.file, plainThumb: plain.thumb, size: fs.statSync(out).size, caption });
+    Object.assign(clip, { file: name + '.mp4', thumb, plainFile: plain.file, plainThumb: plain.thumb, size: fs.statSync(out).size });
+    if (caption) clip.caption = caption; else delete clip.caption;
+    if (subs) clip.subs = subs; else delete clip.subs;
   }
   if (old) { rm(old.file); if (old.thumb !== plain.thumb) rm(old.thumb); }
   clipUpdated(clip);
   return clip;
 }
 
+const STYLES = ['outline', 'yellow', 'whitebar', 'blackbar'];
+const num = (v, lo, hi, d) => (Number.isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : d);
+function cleanSubs(s) {
+  if (!s || !Array.isArray(s.chunks)) return null;
+  const chunks = s.chunks.slice(0, 2000)
+    .map((c) => ({ t0: num(c?.t0, 0, 36000, 0), t1: num(c?.t1, 0, 36000, 0), text: String(c?.text ?? '').slice(0, 120) }))
+    .filter((c) => c.text.trim() && c.t1 > c.t0);
+  if (!chunks.length) return null;
+  return { style: STYLES.includes(s.style) ? s.style : 'outline', size: num(s.size, 0.03, 0.2, 0.07), y: num(s.y, 0, 1, 0.75), chunks };
+}
+
 function cleanCaption(c) {
   if (!c || typeof c.text !== 'string' || !c.text.trim()) return null;
-  const num = (v, lo, hi, d) => (Number.isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : d);
   return {
     text: c.text.slice(0, 300),
-    style: ['outline', 'yellow', 'whitebar', 'blackbar'].includes(c.style) ? c.style : 'outline',
+    style: STYLES.includes(c.style) ? c.style : 'outline',
     size: num(c.size, 0.03, 0.2, 0.075),
     y: num(c.y, 0, 1, 0.5),
   };
+}
+
+// Transcripts are written in the background as soon as a clip is ready, one
+// clip at a time, so "Add transcript" in the editor shows them right away.
+const TRANSCRIPT_V = 2; // older transcripts had rough word times: write them again
+const hasTranscript = (c) => c.transcript?.v === TRANSCRIPT_V;
+const transcribing = new Map(); // clip id -> promise
+const transcriptQueue = [];
+let transcriptWorker = false;
+function runTranscript(c, threads) {
+  if (!transcribing.has(c.id)) {
+    transcribing.set(c.id, transcribe(path.join(CLIPS_DIR, c.plainFile || c.file), WORK_DIR, { threads })
+      .then((t) => {
+        c.transcript = { v: TRANSCRIPT_V, ...t };
+        if (clips.includes(c)) saveClips();
+        return c.transcript;
+      })
+      .finally(() => transcribing.delete(c.id)));
+  }
+  return transcribing.get(c.id);
+}
+function queueTranscript(c) {
+  if (!whisperPaths() || hasTranscript(c) || transcriptQueue.includes(c.id)) return;
+  transcriptQueue.push(c.id);
+  if (transcriptWorker) return;
+  transcriptWorker = true;
+  (async () => {
+    while (transcriptQueue.length) {
+      const clip = clips.find((x) => x.id === transcriptQueue.shift());
+      if (!clip || clip.status !== 'ready' || hasTranscript(clip)) continue;
+      try { await runTranscript(clip, 4); } catch (e) { console.log(`Transcript of a clip failed: ${e.message}`); }
+    }
+    transcriptWorker = false;
+  })();
 }
 
 async function finishClip(clip, make) {
@@ -173,6 +231,7 @@ async function finishClip(clip, make) {
     if (typeof layout === 'string') clip.layout = layout;
     await makeThumbnail(file, path.join(CLIPS_DIR, clip.id + '.jpg'));
     Object.assign(clip, { status: 'ready', file: clip.id + '.mp4', thumb: clip.id + '.jpg', size: fs.statSync(file).size });
+    setTimeout(() => queueTranscript(clip), 0);
   } catch (e) {
     Object.assign(clip, { status: 'error', error: e.message });
     removeClipFiles(clip); // don't leave a half-made video behind
@@ -583,7 +642,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/status' && req.method === 'GET') {
       return send(res, 200, {
-        tools: { ytdlp: !!tools.ytdlp, ffmpeg: !!tools.ffmpeg, facecam: !!tools.python, signals: analyzerStatus.available, signalsProblem: analyzerStatus.problem, twitchChat: !!twitchDownloaderPath() },
+        tools: { ytdlp: !!tools.ytdlp, ffmpeg: !!tools.ffmpeg, facecam: !!tools.python, signals: analyzerStatus.available, signalsProblem: analyzerStatus.problem, twitchChat: !!twitchDownloaderPath(), transcripts: !!whisperPaths() },
         settings, live: liveState(),
         jobs: [...jobs.values()].map(jobView).reverse(), lan: lanUrls(),
       });
@@ -630,8 +689,17 @@ const server = http.createServer(async (req, res) => {
       if (c.captioning) return send(res, 409, { error: 'Already saving a caption for this clip.' });
       const body = await readBody(req, 40 * 1024 * 1024);
       Object.defineProperty(c, 'captioning', { value: true, configurable: true, enumerable: false });
-      try { return send(res, 200, await setCaption(c, cleanCaption(body.caption), body.png)); }
+      try { return send(res, 200, await setCaption(c, cleanCaption(body.caption), cleanSubs(body.subs), body.frames)); }
       finally { delete c.captioning; }
+    }
+    const trRoute = p.match(/^\/api\/clips\/([\w]+)\/transcript$/);
+    if (trRoute && req.method === 'POST') {
+      const c = clips.find((x) => x.id === trRoute[1]);
+      if (!c) return send(res, 404, { error: 'Clip not found' });
+      if (c.status !== 'ready') return send(res, 409, { error: 'The clip is not ready yet.' });
+      // Already written in the background, or being written now: wait for it. Otherwise write it now.
+      if (!hasTranscript(c)) await runTranscript(c, 8);
+      return send(res, 200, c.transcript);
     }
     const clipRoute = p.match(/^\/api\/clips\/([\w]+)$/);
     if (clipRoute) {
@@ -666,6 +734,9 @@ const server = http.createServer(async (req, res) => {
     return send(res, 400, { error: e.message });
   }
 });
+
+// Clips made before transcripts existed: write theirs in the background, newest first.
+setTimeout(() => { for (const c of [...clips].sort((a, b) => b.createdAt - a.createdAt)) if (c.status === 'ready') queueTranscript(c); }, 5000);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`HypeClip is running:  http://localhost:${PORT}`);

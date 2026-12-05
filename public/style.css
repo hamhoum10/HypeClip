@@ -218,3 +218,16 @@ textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
 .cap-size input { flex: 1; }
 .cap-acts .primary { margin-top: 0; flex: 1; }
 .cap-acts .ghost { flex: 0 0 auto; padding: .7rem .8rem; }
+.cap-tabs { display: flex; gap: .3rem; background: var(--panel2); padding: .25rem; border-radius: 10px; margin-bottom: .6rem; }
+.cap-tabs button { flex: 1; border: 0; background: none; color: var(--muted); padding: .5rem; border-radius: 8px; font-weight: 700; cursor: pointer; }
+.cap-tabs button.on { background: var(--accent); color: #fff; }
+.cap-dlg button:disabled { opacity: .45; cursor: default; }
+.ghost.wide { width: 100%; padding: .8rem; }
+.subs-list { max-height: 26vh; overflow: auto; display: flex; flex-direction: column; gap: .3rem; padding-right: .2rem; }
+.subs-row { display: flex; gap: .4rem; align-items: center; }
+.subs-row .t { flex: 0 0 auto; background: var(--panel2); color: var(--muted); border: 0; border-radius: 6px; padding: .4rem .5rem; font-variant-numeric: tabular-nums; font-size: .8rem; cursor: pointer; }
+.subs-row input { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: .45rem .6rem; font: inherit; }
+.link-btn { background: none; border: 0; color: #ff7a8f; padding: .5rem 0 0; cursor: pointer; font-size: .85rem; }
+.cap-sound, .cap-play { position: absolute; bottom: .5rem; z-index: 2; width: 2.4rem; height: 2.4rem; border-radius: 50%; border: 0; background: rgba(0,0,0,.6); color: #fff; font-size: 1.1rem; cursor: pointer; }
+.cap-sound { right: .5rem; }
+.cap-play { left: .5rem; }

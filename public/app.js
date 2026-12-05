@@ -1,3 +1,4 @@
+import { buildFrames, chunkWords, drawAll } from './captions.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -332,7 +333,7 @@ function clipCard(c) {
       </div>
       ${c.status === 'error' ? `<div class="error">${esc(c.error)}</div>` : ''}
       <div class="acts">
-        ${c.status === 'ready' ? `<button class="share">Share</button><button class="cap">${c.caption ? 'Edit caption' : 'Add caption'}</button><a href="/media/${c.file}?download" download>Download</a>` : ''}
+        ${c.status === 'ready' ? `<button class="share">Share</button><button class="cap">${c.caption || c.subs ? 'Edit caption' : 'Add caption'}</button><a href="/media/${c.file}?download" download>Download</a>` : ''}
         <a href="${esc(c.link)}" target="_blank" rel="noopener" title="Open the stream at this moment">Source ↗</a>
         <button class="del" title="Delete clip" aria-label="Delete clip">✕</button>
       </div>
@@ -377,128 +378,166 @@ function upsertClip(c) {
   renderClips();
 }
 
-// ---------- captions ----------
-// The caption is drawn on a canvas the size of the video: the preview is the
-// exact picture the server lays over the clip.
-const CAP_FONT = '"Arial Black", "Segoe UI Black", Impact, system-ui, sans-serif';
-function wrapLines(ctx, text, maxW) {
-  const out = [];
-  for (const para of text.split('\n')) {
-    let line = '';
-    for (const word of para.split(/\s+/).filter(Boolean)) {
-      const t = line ? line + ' ' + word : word;
-      if (line && ctx.measureText(t).width > maxW) { out.push(line); line = word; } else line = t;
-    }
-    out.push(line);
-  }
-  return out;
-}
-// Returns the caption's box (canvas pixels), for dragging.
-function drawCaption(ctx, W, H, cap) {
-  ctx.clearRect(0, 0, W, H);
-  const text = cap.text.trim();
-  if (!text) return null;
-  const fs = Math.round(cap.size * Math.min(W, H));
-  ctx.font = `900 ${fs}px ${CAP_FONT}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.lineJoin = 'round';
-  const lines = wrapLines(ctx, text, W * 0.88);
-  const lh = fs * 1.18, pad = fs * 0.35;
-  const total = lines.length * lh;
-  const top = Math.min(H - total - pad, Math.max(pad, cap.y * H - total / 2));
-  if (cap.style === 'whitebar' || cap.style === 'blackbar') {
-    ctx.fillStyle = cap.style === 'whitebar' ? '#fff' : 'rgba(0,0,0,.78)';
-    ctx.fillRect(0, top - pad, W, total + pad * 2);
-  }
-  lines.forEach((line, i) => {
-    const y = top + lh * (i + 0.5);
-    if (cap.style === 'outline' || cap.style === 'yellow') {
-      ctx.lineWidth = fs * 0.18;
-      ctx.strokeStyle = '#000';
-      ctx.strokeText(line, W / 2, y);
-    }
-    ctx.fillStyle = cap.style === 'yellow' ? '#ffd400' : cap.style === 'whitebar' ? '#000' : '#fff';
-    ctx.fillText(line, W / 2, y);
-  });
-  return { top: top - pad, bottom: top + total + pad };
-}
-
-const capState = { clip: null, cap: null, box: null, drag: null };
+// ---------- captions & transcript ----------
+// Both are drawn on a canvas the size of the video (public/captions.js): the
+// preview is the exact picture the server lays over the clip.
+const capState = { clip: null, cap: null, subs: null, tab: 'caption', boxes: {}, drag: null, raf: 0 };
 const capCanvas = $('#capCanvas'), capVideo = $('#capVideo');
-function capRedraw() {
-  if (!capCanvas.width) return;
-  capState.box = drawCaption(capCanvas.getContext('2d'), capCanvas.width, capCanvas.height, capState.cap);
-  $$('#capStyles button').forEach((b) => b.classList.toggle('on', b.dataset.style === capState.cap.style));
+const capItem = () => (capState.tab === 'subs' ? capState.subs : capState.cap);
+
+function capDraw() {
+  if (capCanvas.width) capState.boxes = drawAll(capCanvas.getContext('2d'), capCanvas.width, capCanvas.height, capState.cap, capState.subs, capVideo.currentTime);
+}
+function capLoop() { capDraw(); capState.raf = requestAnimationFrame(capLoop); }
+function capControls() {
+  const item = capItem();
+  $$('.cap-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === capState.tab));
+  $('#capPanel').hidden = capState.tab !== 'caption';
+  $('#subsPanel').hidden = capState.tab !== 'subs';
+  $('#subsEmpty').hidden = !!capState.subs;
+  $('#subsEdit').hidden = !capState.subs;
+  for (const el of [...$$('#capStyles button'), $('#capSize'), ...$$('.cap-pos button')]) el.disabled = !item;
+  $$('#capStyles button').forEach((b) => b.classList.toggle('on', !!item && b.dataset.style === item.style));
+  if (item) $('#capSize').value = item.size;
+}
+function subsList() {
+  const list = $('#subsList');
+  list.replaceChildren(...capState.subs.chunks.map((c, i) => {
+    const row = document.createElement('div');
+    row.className = 'subs-row';
+    row.innerHTML = `<button type="button" class="t">${hms(c.t0)}</button><input value="${esc(c.text)}" maxlength="120">`;
+    $('.t', row).addEventListener('click', () => { capVideo.currentTime = c.t0 + 0.01; capVideo.play().catch(() => {}); });
+    $('input', row).addEventListener('input', (e) => { capState.subs.chunks[i].text = e.target.value; });
+    $('input', row).addEventListener('focus', () => { capVideo.currentTime = c.t0 + 0.01; });
+    return row;
+  }));
 }
 function openCaption(c) {
   capState.clip = c;
   capState.cap = { text: '', style: 'outline', size: 0.095, y: 0.5, ...(c.caption || {}) };
+  capState.subs = c.subs ? structuredClone(c.subs) : null;
+  capState.tab = 'caption';
   $('#capText').value = capState.cap.text;
-  $('#capSize').value = capState.cap.size;
-  $('#capRemove').hidden = !c.caption;
-  $('#capSave').disabled = false;
-  $('#capSave').textContent = 'Save';
+  $('#capRemove').hidden = !c.caption && !c.subs;
+  $('#subsMake').disabled = false;
+  $('#subsMake').textContent = '🎙 Add transcript';
+  if (capState.subs) subsList();
+  capControls();
   capCanvas.width = 0;
   $('#capStage').style.aspectRatio = c.vertical ? '9 / 16' : '16 / 9';
-  // Edit on the clip without its caption, so the old one isn't in the way.
+  // Edit on the clip without captions, so the old ones aren't in the way.
   capVideo.src = '/media/' + (c.plainFile || c.file);
   capVideo.onloadedmetadata = () => {
     capCanvas.width = capVideo.videoWidth;
     capCanvas.height = capVideo.videoHeight;
     $('#capStage').style.aspectRatio = `${capVideo.videoWidth} / ${capVideo.videoHeight}`;
-    capRedraw();
   };
-  capVideo.play().catch(() => {});
+  // With sound (opening the editor was a click, so the browser allows it);
+  // if the browser still refuses, play muted and let the 🔇 button turn it on.
+  capVideo.muted = !!localStorage.capMuted;
+  capVideo.play().catch(() => { capVideo.muted = true; return capVideo.play(); }).catch(() => {}).finally(capSoundIcon);
+  capSoundIcon();
+  cancelAnimationFrame(capState.raf);
+  capLoop();
   $('#capDlg').showModal();
-  setTimeout(() => $('#capText').focus(), 50);
 }
-function closeCaption() {
+function closeCaption() { $('#capDlg').close(); }
+function capSoundIcon() {
+  $('#capSound').textContent = capVideo.muted ? '🔇' : '🔊';
+  $('#capPlay').textContent = capVideo.paused ? '▶' : '⏸';
+}
+$('#capSound').addEventListener('click', () => {
+  capVideo.muted = !capVideo.muted;
+  if (capVideo.muted) localStorage.capMuted = '1'; else delete localStorage.capMuted;
+  capSoundIcon();
+});
+$('#capPlay').addEventListener('click', () => { if (capVideo.paused) capVideo.play().catch(() => {}); else capVideo.pause(); });
+capVideo.addEventListener('play', capSoundIcon);
+capVideo.addEventListener('pause', capSoundIcon);
+capVideo.addEventListener('volumechange', capSoundIcon);
+$('#capDlg').addEventListener('close', () => {
+  cancelAnimationFrame(capState.raf);
   capVideo.pause();
   capVideo.removeAttribute('src');
   capVideo.load();
-  $('#capDlg').close();
-}
-$('#capText').addEventListener('input', (e) => { capState.cap.text = e.target.value; capRedraw(); });
-$('#capSize').addEventListener('input', (e) => { capState.cap.size = +e.target.value; capRedraw(); });
-$$('#capStyles button').forEach((b) => b.addEventListener('click', () => { capState.cap.style = b.dataset.style; capRedraw(); }));
-$$('.cap-pos button').forEach((b) => b.addEventListener('click', () => { capState.cap.y = +b.dataset.y; capRedraw(); }));
-// Drag the caption up and down.
-const capY = (e) => { const r = capCanvas.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)); };
-capCanvas.addEventListener('pointerdown', (e) => {
-  capCanvas.setPointerCapture(e.pointerId);
-  capState.drag = capY(e) - capState.cap.y;
-  const b = capState.box;
-  // Grabbing outside the caption moves it to where you pressed.
-  if (!b || capY(e) * capCanvas.height < b.top || capY(e) * capCanvas.height > b.bottom) { capState.drag = 0; capState.cap.y = capY(e); capRedraw(); }
 });
-capCanvas.addEventListener('pointermove', (e) => { if (capState.drag != null) { capState.cap.y = Math.min(1, Math.max(0, capY(e) - capState.drag)); capRedraw(); } });
-capCanvas.addEventListener('pointerup', () => { capState.drag = null; });
-capCanvas.addEventListener('pointercancel', () => { capState.drag = null; });
-$('#capCancel').addEventListener('click', closeCaption);
-async function saveCaption(remove) {
+$$('.cap-tabs button').forEach((b) => b.addEventListener('click', () => { capState.tab = b.dataset.tab; capControls(); }));
+$('#capText').addEventListener('input', (e) => { capState.cap.text = e.target.value; });
+$('#capSize').addEventListener('input', (e) => { const it = capItem(); if (it) it.size = +e.target.value; });
+$$('#capStyles button').forEach((b) => b.addEventListener('click', () => { const it = capItem(); if (it) { it.style = b.dataset.style; capControls(); } }));
+$$('.cap-pos button').forEach((b) => b.addEventListener('click', () => { const it = capItem(); if (it) it.y = +b.dataset.y; }));
+
+$('#subsMake').addEventListener('click', async () => {
   const c = capState.clip;
-  const cap = capState.cap;
-  if (!remove && !cap.text.trim()) { toast('Type a caption first'); return; }
-  if (!remove && !capCanvas.width) { toast('The video is still loading'); return; }
-  const btn = remove ? $('#capRemove') : $('#capSave');
+  const btn = $('#subsMake');
   btn.disabled = true;
-  btn.textContent = remove ? 'Removing…' : 'Saving…';
+  btn.textContent = 'Writing the transcript…';
   try {
-    const body = remove ? { caption: null } : { caption: cap, png: capCanvas.toDataURL('image/png') };
-    upsertClip(await api(`/api/clips/${c.id}/caption`, { method: 'POST', body }));
-    closeCaption();
-    toast(remove ? 'Caption removed' : 'Caption saved');
+    // Usually written in the background already; otherwise the server writes it now.
+    const latest = state.clips.find((x) => x.id === c.id) || c;
+    const t = latest.transcript?.v === 2 ? latest.transcript : await api(`/api/clips/${c.id}/transcript`, { method: 'POST' });
+    if (capState.clip !== c) return;
+    const chunks = chunkWords(t.words);
+    if (!chunks.length) { toast('No talking found in this clip'); return; }
+    capState.subs = { style: 'outline', size: 0.08, y: capState.cap.text && capState.cap.y > 0.6 ? 0.3 : 0.75, chunks };
+    subsList();
+    capControls();
+    capVideo.currentTime = chunks[0].t0 + 0.01;
+    capVideo.play().catch(() => {});
   } catch (e) {
     toast(e.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = remove ? 'Remove caption' : 'Save';
+    btn.textContent = '🎙 Add transcript';
+  }
+});
+$('#subsOff').addEventListener('click', () => { capState.subs = null; capControls(); });
+
+// Drag the text up and down: whichever block you grab, or the open tab's.
+const capY = (e) => { const r = capCanvas.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)); };
+capCanvas.addEventListener('pointerdown', (e) => {
+  capCanvas.setPointerCapture(e.pointerId);
+  const py = capY(e) * capCanvas.height;
+  const hit = ['caption', 'subs'].find((k) => capState.boxes[k] && py >= capState.boxes[k].top && py <= capState.boxes[k].bottom);
+  if (hit && hit !== capState.tab) { capState.tab = hit; capControls(); }
+  const item = capItem();
+  if (!item) { capState.drag = null; return; }
+  if (hit) capState.drag = capY(e) - item.y;
+  else { capState.drag = 0; item.y = capY(e); }
+});
+capCanvas.addEventListener('pointermove', (e) => { const it = capItem(); if (capState.drag != null && it) it.y = Math.min(1, Math.max(0, capY(e) - capState.drag)); });
+capCanvas.addEventListener('pointerup', () => { capState.drag = null; });
+capCanvas.addEventListener('pointercancel', () => { capState.drag = null; });
+$('#capCancel').addEventListener('click', closeCaption);
+
+async function saveCaption(remove) {
+  const c = capState.clip;
+  const cap = capState.cap.text.trim() ? capState.cap : null;
+  const subs = capState.subs?.chunks.some((x) => x.text.trim()) ? capState.subs : null;
+  if (!remove && !cap && !subs) { toast('Type a caption or add a transcript first'); return; }
+  if (!remove && !capCanvas.width) { toast('The video is still loading'); return; }
+  const btn = remove ? $('#capRemove') : $('#capSave');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = remove ? 'Removing…' : 'Saving…';
+  try {
+    const body = remove ? { caption: null, subs: null } : {
+      caption: cap, subs,
+      frames: buildFrames(capCanvas.width, capCanvas.height, cap, subs, capVideo.duration || c.duration,
+        (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h })),
+    };
+    upsertClip(await api(`/api/clips/${c.id}/caption`, { method: 'POST', body }));
+    closeCaption();
+    toast(remove ? 'Captions removed' : 'Saved');
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
   }
 }
 $('#capSave').addEventListener('click', () => saveCaption(false));
 $('#capRemove').addEventListener('click', () => saveCaption(true));
-$('#capDlg').addEventListener('close', () => { capVideo.pause(); });
 
 // ---------- share ----------
 let shareClip = null;

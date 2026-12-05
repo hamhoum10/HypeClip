@@ -24,6 +24,7 @@ Needs on the computer that runs it:
   ```
   (MediaPipe installs OpenCV 5 by default; the second package keeps OpenCV 4. If you had `opencv-python-headless` installed, uninstall it first so only one OpenCV is left.) Without these, HypeClip works on chat alone and says so in Settings.
 - For Twitch replays: TwitchDownloaderCLI (open source, [lay295/TwitchDownloader](https://github.com/lay295/TwitchDownloader), about 40 MB) reads the replay chat. Download it into `tools/` once with `npm run get-tools` (or set `TWITCH_DOWNLOADER` to its path). Without it, Twitch replays need a chat file.
+- For transcripts: whisper.cpp ([ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp)) and a speech model, also downloaded by `npm run get-tools` (into `tools/whisper/` and `models/`).
 
 ```bash
 npm start
@@ -116,7 +117,9 @@ For each clip, 12 frames are pulled out and OpenCV looks for faces in them. A fa
 
 **Add caption** on a clip opens an editor with a live preview. Type the text (emojis work), pick a style (Classic white with a black outline, Yellow, White bar, Black bar), set the size, and drag the caption where you want it on the video. **Save** burns it into the video, so it's in the downloaded and shared file.
 
-The clip without a caption is kept, so **Edit caption** always starts from the clean video, and **Remove caption** brings it back.
+**Transcript**: in the same editor, the *Transcript* tab writes what is said in the clip as subtitles, a few words at a time (any language). Fix any word in the list, then pick its own style, size and place: drag it on the video, or use Top / Middle / Bottom. It runs on your PC with [whisper.cpp](https://github.com/ggml-org/whisper.cpp); `npm run get-tools` downloads it and its speech model (about 500 MB; `WHISPER_MODEL=base npm run get-tools` gets a smaller, less accurate one). Every clip is transcribed in the background as soon as it's made (older clips too, newest first), so *Add transcript* shows it right away. The editor plays the clip with sound (🔇 to mute) so you can check the timing.
+
+The clip without captions is kept, so **Edit caption** always starts from the clean video, and **Remove all** brings it back.
 
 ## Sharing
 

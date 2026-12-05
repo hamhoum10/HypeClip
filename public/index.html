@@ -158,13 +158,32 @@
 
   <dialog id="capDlg" class="cap-dlg">
     <form method="dialog" id="capForm">
-      <h3>Caption</h3>
+      <h3>Caption &amp; transcript</h3>
       <div class="cap-stage" id="capStage">
-        <video id="capVideo" muted loop playsinline></video>
+        <video id="capVideo" loop playsinline></video>
         <canvas id="capCanvas"></canvas>
+        <button type="button" id="capSound" class="cap-sound" title="Sound on / off" aria-label="Sound on / off">🔊</button>
+        <button type="button" id="capPlay" class="cap-play" title="Play / pause" aria-label="Play / pause">⏸</button>
       </div>
-      <p class="hint">Drag the caption on the video to move it.</p>
-      <textarea id="capText" rows="2" maxlength="300" placeholder="“green light” 😭"></textarea>
+      <p class="hint">Drag the text on the video to move it.</p>
+      <div class="cap-tabs" role="tablist">
+        <button type="button" data-tab="caption" class="on">Caption</button>
+        <button type="button" data-tab="subs">Transcript</button>
+      </div>
+      <div id="capPanel">
+        <textarea id="capText" autofocus rows="2" maxlength="300" placeholder="“green light” 😭"></textarea>
+      </div>
+      <div id="subsPanel" hidden>
+        <div id="subsEmpty">
+          <p class="hint">Writes what is said in the clip as subtitles, a few words at a time.</p>
+          <button type="button" id="subsMake" class="ghost wide">🎙 Add transcript</button>
+        </div>
+        <div id="subsEdit" hidden>
+          <p class="hint">Fix any word below. Tap a time to jump there.</p>
+          <div id="subsList" class="subs-list"></div>
+          <button type="button" id="subsOff" class="link-btn">Remove transcript</button>
+        </div>
+      </div>
       <div class="cap-styles" id="capStyles">
         <button type="button" data-style="outline" class="cs-outline">Classic</button>
         <button type="button" data-style="yellow" class="cs-yellow">Yellow</button>
@@ -178,7 +197,7 @@
         <button type="button" data-y="0.85">Bottom</button>
       </div>
       <div class="cap-acts">
-        <button type="button" id="capRemove" class="ghost">Remove caption</button>
+        <button type="button" id="capRemove" class="ghost">Remove all</button>
         <button type="button" id="capCancel" class="ghost">Cancel</button>
         <button type="button" id="capSave" class="primary">Save</button>
       </div>
