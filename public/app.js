@@ -20,7 +20,7 @@ const hms = (s) => {
 };
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-const state = { settings: {}, clips: [], jobs: new Map(), history: [], filter: 'all', seen: Number(localStorage.seenClips || 0) };
+const state = { settings: {}, clips: [], jobs: new Map(), filter: 'all', seen: Number(localStorage.seenClips || 0) };
 
 // ---------- tabs ----------
 function showTab(name) {
@@ -38,51 +38,129 @@ async function pasteInto(input) {
   catch { input.focus(); toast('Press Ctrl+V / long-press to paste'); }
 }
 
-// ---------- live ----------
-$('#liveOpen').addEventListener('click', () => { $('#liveForm').hidden = false; $('#liveOpen').hidden = true; $('#liveUrl').focus(); });
-$('#livePaste').addEventListener('click', () => pasteInto($('#liveUrl')));
+// ---------- live (several streamers at once) ----------
+const sessions = new Map(); // id -> { data, history, el }
+
+function openLiveForm(open) {
+  $('#liveForm').hidden = !open;
+  $('#liveOpen').hidden = open;
+  $('#liveErr').textContent = '';
+  if (open) $('#liveUrl').focus();
+}
+$('#liveOpen').addEventListener('click', () => openLiveForm(true));
+$('#liveCancel').addEventListener('click', () => openLiveForm(false));
+$('#livePaste').addEventListener('click', async () => {
+  try {
+    const t = (await navigator.clipboard.readText()).trim();
+    const cur = $('#liveUrl').value.trim();
+    $('#liveUrl').value = cur ? cur + '\n' + t : t;
+  } catch { $('#liveUrl').focus(); toast('Press Ctrl+V / long-press to paste'); }
+});
+$('#liveUrl').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#liveForm').requestSubmit();
+});
 $('#liveForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = $('#liveForm .primary');
-  btn.disabled = true; $('#liveErr').textContent = '';
+  btn.disabled = true; btn.textContent = 'Starting…'; $('#liveErr').textContent = '';
   try {
-    state.history = [];
-    $('#liveLog').innerHTML = '';
-    renderLive(await api('/api/live/start', { method: 'POST', body: { url: $('#liveUrl').value } }));
+    const r = await api('/api/live/start', { method: 'POST', body: { url: $('#liveUrl').value } });
+    renderLive(r);
+    const failed = r.results.filter((x) => !x.ok);
+    $('#liveUrl').value = failed.map((x) => x.url).join('\n');
+    if (failed.length) $('#liveErr').textContent = failed.map((x) => x.error).join(' ');
+    else openLiveForm(false);
   } catch (err) { $('#liveErr').textContent = err.message; }
-  btn.disabled = false;
+  btn.disabled = false; btn.textContent = 'Start clipping';
 });
-$('#liveStop').addEventListener('click', async () => {
-  if (!confirm('Stop live clipping? Clips already detected will still be finished.')) return;
+$('#liveStopAll').addEventListener('click', async () => {
+  if (!confirm(`Stop clipping all ${sessions.size} streamers? Clips already detected will still be finished.`)) return;
   renderLive(await api('/api/live/stop', { method: 'POST' }));
-  $('#liveForm').hidden = true; $('#liveOpen').hidden = false;
 });
 
-let lastLiveStatus = '';
-function renderLive(l) {
-  $('#liveIdle').hidden = l.running;
-  $('#liveRun').hidden = !l.running;
-  if (!l.running) return;
-  $('#liveChannel').textContent = l.channel;
-  $('#liveStatus').textContent = l.status || '';
-  $('#statClips').textContent = l.clipCount;
-  if (l.status && l.status !== lastLiveStatus) { logLine(l.status); lastLiveStatus = l.status; }
-  drawLive();
+function sessionCard(d) {
+  const el = Object.assign(document.createElement('article'), { className: 'session' });
+  el.innerHTML = `
+    <div class="live-head">
+      <div>
+        <div class="pill"><span class="rec-dot blink"></span>LIVE</div>
+        <h2><a target="_blank" rel="noopener"></a></h2>
+        <p class="sub status"></p>
+      </div>
+      <button class="danger stop">Stop</button>
+    </div>
+    <div class="stats">
+      <div><b class="s-now">0</b><span>msgs / <span class="winVal">${state.settings.windowSec}</span>s</span></div>
+      <div><b class="s-avg">–</b><span>average</span></div>
+      <div><b class="s-trig">–</b><span>clip at</span></div>
+      <div><b class="s-clips">0</b><span>clips</span></div>
+    </div>
+    <canvas></canvas>
+    <div class="legend"><i class="l-now"></i>chat now <i class="l-avg"></i>average <i class="l-trig"></i>clip line</div>
+    <ul class="log"></ul>`;
+  $('.stop', el).addEventListener('click', async () => {
+    if (!confirm(`Stop clipping ${d.channel}?`)) return;
+    renderLive(await api(`/api/live/${d.id}/stop`, { method: 'POST' }));
+  });
+  return el;
 }
-function logLine(text, cls = '') {
+
+function renderLive(l) {
+  const list = l.sessions || [];
+  const ids = new Set(list.map((x) => x.id));
+  for (const [id, x] of sessions) if (!ids.has(id)) { x.el.remove(); sessions.delete(id); }
+  for (const d of list) {
+    let x = sessions.get(d.id);
+    if (!x) {
+      x = { data: d, history: [], el: sessionCard(d), lastStatus: '' };
+      sessions.set(d.id, x);
+      $('#sessions').append(x.el);
+    }
+    x.data = d;
+    const a = $('h2 a', x.el);
+    a.textContent = d.channel; a.href = d.url;
+    $('.status', x.el).textContent = d.status || '';
+    $('.s-clips', x.el).textContent = d.clipCount;
+    x.el.classList.toggle('bad', !!d.error);
+    if (d.status && d.status !== x.lastStatus) { logLine(d.id, d.status); x.lastStatus = d.status; }
+    drawSession(x);
+  }
+  const n = sessions.size;
+  $('#liveStopAll').hidden = n < 2;
+  $('#liveOpenText').textContent = n ? 'Add another streamer' : 'Start live clipping';
+  $('#liveOpen').classList.toggle('small', n > 0);
+  document.querySelector('[data-tab=live] .ico').classList.toggle('on-air', n > 0);
+}
+function logLine(id, text, cls = '') {
+  const x = sessions.get(id);
+  if (!x) return;
+  const ul = $('.log', x.el);
   const li = document.createElement('li');
   li.innerHTML = `<time>${clock(Date.now())}</time><span class="${cls}">${esc(text)}</span>`;
-  $('#liveLog').prepend(li);
-  while ($('#liveLog').children.length > 60) $('#liveLog').lastChild.remove();
+  ul.prepend(li);
+  while (ul.children.length > 30) ul.lastChild.remove();
+  if (cls === 'hype') { x.el.classList.remove('flash'); void x.el.offsetWidth; x.el.classList.add('flash'); }
 }
 function onTick(p) {
-  state.history.push(p);
-  if (state.history.length > 300) state.history.shift();
-  $('#statNow').textContent = p.current;
-  $('#statAvg').textContent = p.baseline == null ? '–' : p.baseline.toFixed(1);
-  $('#statTrig').textContent = !p.warm || p.trigger == null ? 'warming up' : Math.ceil(p.trigger);
-  drawLive();
+  const x = sessions.get(p.id);
+  if (!x) return;
+  x.history.push(p);
+  if (x.history.length > 300) x.history.shift();
+  $('.s-now', x.el).textContent = p.current;
+  $('.s-avg', x.el).textContent = p.baseline == null ? '–' : p.baseline.toFixed(1);
+  $('.s-trig', x.el).textContent = !p.warm || p.trigger == null ? 'warming' : Math.ceil(p.trigger);
+  drawSession(x);
 }
+function drawSession(x) {
+  if ($('#tab-live').hidden) return;
+  const hs = x.history;
+  lineChart($('canvas', x.el), [
+    { color: '#ff3d6e', fill: 'rgba(255,61,110,.12)', points: hs.map((p) => [p.t, p.current]) },
+    { color: '#6c8cff', points: hs.map((p) => [p.t, p.baseline]) },
+    { color: '#ffb03d', dash: [5, 4], width: 1.5, points: hs.map((p) => [p.t, p.warm ? p.trigger : null]) },
+  ], { markers: state.clips.filter((c) => c.mode === 'live' && c.source?.channel === x.data.channel && c.momentAt >= (hs[0]?.t ?? 0)).map((c) => c.momentAt) });
+}
+const drawLive = () => sessions.forEach(drawSession);
 
 function lineChart(canvas, series, { markers = [], xMax } = {}) {
   const dpr = devicePixelRatio || 1;
@@ -120,15 +198,6 @@ function lineChart(canvas, series, { markers = [], xMax } = {}) {
   g.setLineDash([]);
 }
 
-function drawLive() {
-  if ($('#liveRun').hidden || $('#tab-live').hidden) return;
-  const hs = state.history;
-  lineChart($('#liveChart'), [
-    { color: '#ff3d6e', fill: 'rgba(255,61,110,.12)', points: hs.map((p) => [p.t, p.current]) },
-    { color: '#6c8cff', points: hs.map((p) => [p.t, p.baseline]) },
-    { color: '#ffb03d', dash: [5, 4], width: 1.5, points: hs.map((p) => [p.t, p.warm ? p.trigger : null]) },
-  ], { markers: state.clips.filter((c) => c.mode === 'live').map((c) => c.momentAt) });
-}
 addEventListener('resize', () => { drawLive(); state.jobs.forEach(renderJob); });
 
 // ---------- offline ----------
@@ -217,6 +286,7 @@ function clipCard(c) {
         <span class="tag hot">${pct == null ? 'chat exploded' : '+' + pct + '% chat'}</span>
         <span class="tag">${esc(when)}</span>
         <span class="tag">${Math.round(c.duration)}s</span>
+        ${c.layout === 'facecam' ? '<span class="tag">facecam on top</span>' : c.layout === 'camera' ? '<span class="tag">follows face</span>' : ''}
         ${c.stats?.topWords?.map((w) => `<span class="tag">${esc(w.word)} ×${w.n}</span>`).join('') || ''}
       </div>
       ${c.status === 'error' ? `<div class="error">${esc(c.error)}</div>` : ''}
@@ -299,6 +369,8 @@ function fillSettings(s) {
   state.settings = s;
   for (const k of FIELDS) { const el = $('#s-' + k); if (document.activeElement !== el) el.value = s[k]; }
   $('#s-vertical').checked = !!s.vertical;
+  $('#s-facecam').checked = s.facecam !== false;
+  $('#facecamRow').classList.toggle('dim', !s.vertical);
   $('output[data-for=thresholdPct]').textContent = s.thresholdPct;
   $$('.thrVal').forEach((e) => (e.textContent = s.thresholdPct));
   $$('.winVal').forEach((e) => (e.textContent = s.windowSec));
@@ -307,7 +379,7 @@ let saveTimer;
 function saveSettings() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    const body = { vertical: $('#s-vertical').checked };
+    const body = { vertical: $('#s-vertical').checked, facecam: $('#s-facecam').checked };
     for (const k of FIELDS) body[k] = Number($('#s-' + k).value);
     fillSettings(await api('/api/settings', { method: 'PUT', body }));
     $('#setSaved').classList.add('show');
@@ -326,6 +398,7 @@ async function init() {
   const s = await api('/api/status');
   fillSettings(s.settings);
   const miss = [!s.tools.ffmpeg && 'ffmpeg', !s.tools.ytdlp && 'yt-dlp'].filter(Boolean);
+  if (!s.tools.facecam) $('#facecamHint').textContent = 'Facecam detection needs Python with OpenCV on the computer running HypeClip: pip install "opencv-python-headless<5". Until then vertical clips are cropped from the middle.';
   if (miss.length) {
     $('#toolWarn').hidden = false;
     $('#toolWarn').textContent = `Missing on the computer running HypeClip: ${miss.join(' and ')}. Clips can't be made until it's installed (see README).`;
@@ -338,10 +411,14 @@ async function init() {
   renderLive(s.live);
 
   const es = new EventSource('/api/events');
-  es.addEventListener('hello', (e) => { const d = JSON.parse(e.data); state.history = d.history; renderLive(d.live); });
+  es.addEventListener('hello', (e) => {
+    const d = JSON.parse(e.data);
+    renderLive(d.live);
+    for (const [id, h] of Object.entries(d.history || {})) { const x = sessions.get(id); if (x) { x.history = h.map((p) => ({ id, ...p })); drawSession(x); } }
+  });
   es.addEventListener('tick', (e) => onTick(JSON.parse(e.data)));
   es.addEventListener('live', (e) => renderLive(JSON.parse(e.data)));
-  es.addEventListener('log', (e) => logLine(JSON.parse(e.data).text, /Hype/.test(e.data) ? 'hype' : ''));
+  es.addEventListener('log', (e) => { const d = JSON.parse(e.data); logLine(d.id, d.text, d.hype ? 'hype' : ''); });
   es.addEventListener('job', (e) => { const j = JSON.parse(e.data); state.jobs.set(j.id, j); renderJob(j); });
   es.addEventListener('clip', (e) => upsertClip(JSON.parse(e.data)));
   es.addEventListener('clip-deleted', (e) => { const { id } = JSON.parse(e.data); state.clips = state.clips.filter((c) => c.id !== id); renderClips(); });

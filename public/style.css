@@ -139,3 +139,35 @@ dialog h3 { margin: 0 0 .2rem; }
 .share-grid a:hover, .share-grid button:hover { background: var(--line); }
 #shNative { grid-column: 1 / -1; background: var(--accent); color: #fff; }
 .toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: .6rem 1rem; border-radius: 10px; font-weight: 600; z-index: 20; }
+
+/* multiple live sessions */
+.live-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+textarea { width: 100%; background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 10px; padding: .75rem .9rem; font: inherit; resize: vertical; min-height: 3rem; }
+textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
+.row textarea { flex: 1; min-width: 0; }
+.row .ghost { align-self: flex-start; }
+.form-btns { display: flex; gap: .5rem; margin-top: .9rem; }
+.form-btns .primary { margin-top: 0; flex: 1; }
+.sessions { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 1rem; margin-top: 1.2rem; }
+@media (max-width: 560px) { .sessions { grid-template-columns: 1fr; } }
+.session { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 1rem; }
+.session.bad { border-color: #5a2030; }
+.session .live-head h2 { font-size: 1.15rem; }
+.session .live-head h2 a { color: inherit; text-decoration: none; }
+.session .sub { margin: 0; font-size: .85rem; }
+.session .stats { margin: .8rem 0; gap: .4rem; }
+.session .stats div { background: var(--panel2); border: 0; padding: .55rem .6rem; }
+.session .stats b { font-size: 1.25rem; }
+.session .stats span { font-size: .72rem; }
+.session canvas { width: 100%; height: 130px; display: block; }
+.session .log { max-height: 92px; margin-top: .6rem; font-size: .8rem; }
+.session .stop { padding: .45rem .8rem; font-size: .85rem; }
+.session.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { from { box-shadow: 0 0 0 3px var(--accent2); } to { box-shadow: 0 0 0 0 transparent; } }
+.big-btn.small { padding: .9rem; font-size: 1rem; border-radius: 14px; box-shadow: none; background: var(--panel2); color: var(--text); border: 1px dashed var(--line); }
+.big-btn.small .rec-dot { background: var(--accent); width: 10px; height: 10px; }
+.tabs .ico.on-air { color: var(--accent); animation: blink 1.2s infinite; }
+#liveStopAll { white-space: nowrap; flex-shrink: 0; }
+.set-wide { grid-column: 1 / -1; }
+#facecamRow { margin-top: .5rem; }
+.dim { opacity: .5; }

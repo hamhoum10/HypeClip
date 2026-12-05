@@ -25,41 +25,27 @@
   <main>
     <!-- LIVE -->
     <section id="tab-live" class="panel">
-      <div id="liveIdle">
-        <h1>Clip a live stream</h1>
-        <p class="sub">HypeClip watches the chat. When it moves <b><span class="thrVal">150</span>% faster</b> than its average, something just happened — so it saves a clip.</p>
-        <button class="big-btn" id="liveOpen"><span class="rec-dot"></span>Start live clipping</button>
-        <form id="liveForm" class="url-form" hidden>
-          <label for="liveUrl">Twitch channel link</label>
-          <div class="row">
-            <input id="liveUrl" type="url" inputmode="url" placeholder="https://twitch.tv/channelname" autocomplete="off" required>
-            <button type="button" class="ghost" id="livePaste">Paste</button>
-          </div>
-          <button class="primary" type="submit">Start</button>
-          <p class="err" id="liveErr"></p>
-        </form>
+      <div class="live-top">
+        <div>
+          <h1>Clip live streams</h1>
+          <p class="sub">HypeClip watches each streamer's chat. When it moves <b><span class="thrVal">150</span>% faster</b> than its average, something just happened — so it saves a clip. Add as many streamers as you like.</p>
+        </div>
+        <button class="danger" id="liveStopAll" hidden>Stop all</button>
       </div>
-
-      <div id="liveRun" hidden>
-        <div class="live-head">
-          <div>
-            <div class="pill"><span class="rec-dot blink"></span>LIVE</div>
-            <h2 id="liveChannel"></h2>
-            <p class="sub" id="liveStatus"></p>
-          </div>
-          <button class="danger" id="liveStop">Stop</button>
+      <button class="big-btn" id="liveOpen"><span class="rec-dot"></span><span id="liveOpenText">Start live clipping</span></button>
+      <form id="liveForm" class="url-form" hidden>
+        <label for="liveUrl">Twitch channel links <span class="muted">— one or several, one per line</span></label>
+        <div class="row">
+          <textarea id="liveUrl" rows="3" placeholder="https://twitch.tv/streamer_one&#10;https://twitch.tv/streamer_two" autocomplete="off" spellcheck="false" required></textarea>
+          <button type="button" class="ghost" id="livePaste">Paste</button>
         </div>
-        <div class="stats">
-          <div><b id="statNow">0</b><span>messages / <span class="winVal">10</span>s now</span></div>
-          <div><b id="statAvg">–</b><span>average</span></div>
-          <div><b id="statTrig">–</b><span>clip at</span></div>
-          <div><b id="statClips">0</b><span>clips</span></div>
+        <div class="form-btns">
+          <button type="button" class="ghost" id="liveCancel">Cancel</button>
+          <button class="primary" type="submit">Start clipping</button>
         </div>
-        <div class="chart-box"><canvas id="liveChart"></canvas>
-          <div class="legend"><i class="l-now"></i>chat now <i class="l-avg"></i>average <i class="l-trig"></i>clip line</div>
-        </div>
-        <ul class="log" id="liveLog"></ul>
-      </div>
+        <p class="err" id="liveErr"></p>
+      </form>
+      <div id="sessions" class="sessions"></div>
     </section>
 
     <!-- OFFLINE -->
@@ -113,6 +99,8 @@
         <div class="set"><label for="s-minMessages">Ignore spikes with fewer messages than</label><input type="number" id="s-minMessages" min="1" max="1000"><p class="hint">Stops tiny chats from clipping on 3 messages.</p></div>
         <div class="set"><label for="s-cooldownSec">Wait between clips (seconds)</label><input type="number" id="s-cooldownSec" min="5" max="600"></div>
         <div class="set toggle"><label for="s-vertical">Vertical 9:16 clips <span class="muted">(TikTok, Shorts, Reels)</span></label><input type="checkbox" id="s-vertical"></div>
+        <div class="set toggle" id="facecamRow"><label for="s-facecam">Facecam on top, gameplay below <span class="muted">(when the streamer has a facecam)</span></label><input type="checkbox" id="s-facecam"></div>
+        <p class="hint set-wide" id="facecamHint">For vertical clips HypeClip looks for the streamer's facecam. If there is one, it goes on top and the gameplay underneath; if not, the clip is cropped from the middle like before.</p>
         <div class="set-actions">
           <button type="button" class="ghost" id="setReset">Reset to defaults</button>
           <span class="saved" id="setSaved">Saved</span>

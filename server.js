@@ -41,6 +41,7 @@ function cleanSettings(input) {
     if (input[k] !== undefined && Number.isFinite(+input[k])) out[k] = Math.min(hi, Math.max(lo, Math.round(+input[k])));
   }
   if (input.vertical !== undefined) out.vertical = !!input.vertical;
+  if (input.facecam !== undefined) out.facecam = !!input.facecam;
   return out;
 }
 
@@ -55,6 +56,7 @@ const clipUpdated = (c) => { saveClips(); emit('clip', c); };
 
 // ---------- helpers ----------
 
+const clipOpts = (s) => ({ vertical: s.vertical, facecam: s.facecam !== false });
 const newId = () => Date.now().toString(36) + crypto.randomBytes(3).toString('hex');
 const hms = (s) => {
   s = Math.max(0, Math.floor(s));
@@ -69,10 +71,21 @@ function momentLink(src, sec) {
 }
 const label = (stats) => (stats.topWords?.length ? stats.topWords.map((w) => w.word).slice(0, 2).join(' ') : 'Hype moment');
 
+// Several streamers can spike at the same moment: encode at most 2 clips at once.
+const ENCODE_SLOTS = Number(process.env.HYPECLIP_ENCODES) || 2;
+let encoding = 0;
+const encodeWaiters = [];
+async function withEncodeSlot(fn) {
+  if (encoding >= ENCODE_SLOTS) await new Promise((r) => encodeWaiters.push(r));
+  encoding++;
+  try { return await fn(); } finally { encoding--; encodeWaiters.shift()?.(); }
+}
+
 async function finishClip(clip, make) {
   const file = path.join(CLIPS_DIR, clip.id + '.mp4');
   try {
-    await make(file);
+    const layout = await withEncodeSlot(() => make(file));
+    if (typeof layout === 'string') clip.layout = layout;
     await makeThumbnail(file, path.join(CLIPS_DIR, clip.id + '.jpg'));
     Object.assign(clip, { status: 'ready', file: clip.id + '.mp4', thumb: clip.id + '.jpg', size: fs.statSync(file).size });
   } catch (e) {
@@ -81,61 +94,69 @@ async function finishClip(clip, make) {
   clipUpdated(clip);
 }
 
-// ---------- live mode ----------
+// ---------- live mode (one session per streamer, any number at once) ----------
 
-let live = null;
+const MAX_LIVE = Number(process.env.HYPECLIP_MAX_LIVE) || 8;
+const lives = new Map(); // id -> session
 
-function liveState() {
-  if (!live) return { running: false };
-  const { url, channel, status, startedAt, clipIds, recording, error } = live;
-  return { running: true, url, channel, status, startedAt, clipCount: clipIds.length, recording, error };
+function sessionView(x) {
+  const { id, url, channel, status, startedAt, clipIds, recording, error } = x;
+  return { id, url, channel, status, startedAt, clipCount: clipIds.length, recording, error };
 }
-function setLive(patch) { Object.assign(live, patch); emit('live', liveState()); }
+const liveState = () => ({ sessions: [...lives.values()].map(sessionView) });
+const emitLive = () => emit('live', liveState());
+function setSession(session, patch) {
+  Object.assign(session, patch);
+  if (lives.get(session.id) === session) emitLive();
+}
 
 async function startLive(rawUrl) {
-  if (live) throw new Error('Live mode is already running. Stop it first.');
   const p = parseUrl(rawUrl);
   if (p.platform !== 'twitch' || p.kind !== 'channel') {
-    throw new Error('Live mode works with Twitch channels for now. Paste a link like https://twitch.tv/channelname');
+    throw new Error(`"${rawUrl}" isn't a Twitch channel link. Paste links like https://twitch.tv/channelname`);
   }
+  if ([...lives.values()].some((x) => x.channel === p.channel)) throw new Error(`${p.channel} is already being clipped.`);
+  if (lives.size >= MAX_LIVE) throw new Error(`You can clip up to ${MAX_LIVE} streamers at once. Stop one first.`);
   const s = { ...settings };
   const det = new SpikeDetector(s);
   const session = {
     id: newId(), url: p.url, channel: p.channel, status: 'Starting…', startedAt: Date.now(), clipIds: [],
     recording: false, settings: s, det, history: [],
   };
-  live = session;
-  emit('live', liveState());
+  lives.set(session.id, session);
+  emitLive();
+  const active = () => lives.get(session.id) === session;
 
   session.recorder = new LiveRecorder(p.url, path.join(WORK_DIR, 'live-' + session.id), {
     keepSec: s.beforeSec + s.afterSec + 120,
-    onLog: (m) => live === session && setLive({ status: m }),
-    onError: (e) => live === session && setLive({ recording: false, error: e.message, status: 'Video recording stopped — chat is still being watched, but new clips cannot be made.' }),
+    onLog: (m) => setSession(session, { status: m }),
+    onError: (e) => setSession(session, { recording: false, error: e.message, status: 'Video recording stopped (the stream may have ended). New clips cannot be made.' }),
   });
   try {
     await session.recorder.start();
   } catch (e) {
     session.recorder.stop();
-    if (live === session) { live = null; emit('live', liveState()); }
-    throw new Error(/not currently live|offline/i.test(e.message) ? `${p.channel} is not live right now.` : 'Could not open the stream: ' + e.message);
+    if (active()) { lives.delete(session.id); emitLive(); }
+    throw new Error(/not currently live|offline/i.test(e.message) ? `${p.channel} is not live right now.` : `Could not open ${p.channel}'s stream: ` + e.message);
   }
-  if (live !== session) return; // stopped while starting
-  setLive({ recording: true, status: 'Watching chat and recording…' });
+  if (!active()) return sessionView(session); // stopped while starting
+  setSession(session, { recording: true, status: 'Watching chat and recording…' });
 
   session.chat = twitchLiveChat(p.channel, {
     onMessage: (t, text) => det.push(t / 1000, text),
-    onStatus: (m) => emit('log', { text: m }),
-    onError: (e) => live === session && setLive({ error: e.message, status: e.message }),
+    onStatus: (m) => emit('log', { id: session.id, text: m }),
+    onError: (e) => setSession(session, { error: e.message, status: e.message }),
   });
 
   session.tick = setInterval(() => {
     const r = det.evaluate(Date.now() / 1000);
     const point = { t: Date.now(), current: r.current, baseline: r.baseline, trigger: r.trigger, warm: r.warm };
     session.history.push(point);
-    if (session.history.length > 600) session.history.shift();
-    emit('tick', point);
+    if (session.history.length > 300) session.history.shift();
+    emit('tick', { id: session.id, ...point });
     if (r.spike) onLiveSpike(session, r.spike);
   }, 1000);
+  return sessionView(session);
 }
 
 function onLiveSpike(session, spike) {
@@ -153,8 +174,8 @@ function onLiveSpike(session, spike) {
   clips.unshift(clip);
   session.clipIds.push(clip.id);
   clipUpdated(clip);
-  emit('live', liveState());
-  emit('log', { text: `Hype detected (${stats.increasePct == null ? 'chat exploded' : '+' + stats.increasePct + '%'}) — clipping…` });
+  emitLive();
+  emit('log', { id: session.id, hype: true, text: `Hype detected (${stats.increasePct == null ? 'chat exploded' : '+' + stats.increasePct + '%'}) — clipping…` });
 
   const rec = session.recorder;
   if (!session.recording) {
@@ -166,29 +187,30 @@ function onLiveSpike(session, spike) {
   const wait = setInterval(() => {
     if (rec.bufferedUntil >= toMs) {
       clearInterval(wait);
-      finishClip(clip, (file) => rec.cut(fromMs, toMs, file, s.vertical));
+      finishClip(clip, (file) => rec.cut(fromMs, toMs, file, clipOpts(s)));
     } else if (Date.now() - started > (s.afterSec + 60) * 1000 || rec.stopped) {
       clearInterval(wait);
-      if (rec.bufferedUntil > fromMs) finishClip(clip, (file) => rec.cut(fromMs, Math.min(toMs, rec.bufferedUntil), file, s.vertical));
+      if (rec.bufferedUntil > fromMs) finishClip(clip, (file) => rec.cut(fromMs, Math.min(toMs, rec.bufferedUntil), file, clipOpts(s)));
       else { Object.assign(clip, { status: 'error', error: 'Recording stopped before this moment was saved.' }); clipUpdated(clip); }
     }
   }, 1000);
 }
 
-function stopLive() {
-  if (!live) return;
-  const session = live;
-  live = null;
+function stopLive(id) {
+  const session = lives.get(id);
+  if (!session) return;
+  lives.delete(id);
   clearInterval(session.tick);
   session.chat?.close();
   // Give clips that are waiting for video a moment to finish before stopping the recorder.
   const pending = () => clips.some((c) => session.clipIds.includes(c.id) && c.status === 'processing');
   const started = Date.now();
   const t = setInterval(() => {
-    if (!pending() || Date.now() - started > 90000) { clearInterval(t); session.recorder.stop(); }
+    if (!pending() || Date.now() - started > 90000) { clearInterval(t); session.recorder?.stop(); }
   }, 1000);
-  emit('live', liveState());
+  emitLive();
 }
+const stopAllLive = () => [...lives.keys()].forEach(stopLive);
 
 // ---------- offline mode ----------
 
@@ -249,7 +271,7 @@ async function startOffline(rawUrl, chatText) {
       const clip = pending[i];
       if (job.cancelled) { Object.assign(clip, { status: 'error', error: 'Cancelled.' }); clipUpdated(clip); continue; }
       updJob(job, { step: `Cutting clip ${i + 1} of ${pending.length} (at ${clip.momentLabel})…`, progress: i / pending.length });
-      await finishClip(clip, (file) => cutFromReplay(p.url, clip.start, clip.duration, file, clip.vertical));
+      await finishClip(clip, (file) => cutFromReplay(p.url, clip.start, clip.duration, file, clipOpts(s)));
     }
     updJob(job, { done: true, progress: 1, step: job.cancelled ? 'Cancelled.' : spikes.length ? `Done — ${spikes.length} clip${spikes.length > 1 ? 's' : ''} in Recap.` : job.step });
   })().catch((e) => updJob(job, { done: true, error: e.message, step: 'Failed: ' + e.message }))
@@ -306,7 +328,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (p === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-      res.write(`event: hello\ndata: ${JSON.stringify({ live: liveState(), history: live?.history || [] })}\n\n`);
+      res.write(`event: hello\ndata: ${JSON.stringify({ live: liveState(), history: Object.fromEntries([...lives].map(([id, x]) => [id, x.history])) })}\n\n`);
       listeners.add(res);
       const ping = setInterval(() => res.write(': ping\n\n'), 20000);
       req.on('close', () => { listeners.delete(res); clearInterval(ping); });
@@ -314,7 +336,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/status' && req.method === 'GET') {
       return send(res, 200, {
-        tools: { ytdlp: !!tools.ytdlp, ffmpeg: !!tools.ffmpeg }, settings, live: liveState(),
+        tools: { ytdlp: !!tools.ytdlp, ffmpeg: !!tools.ffmpeg, facecam: !!tools.python }, settings, live: liveState(),
         jobs: [...jobs.values()].map(jobView).reverse(), lan: lanUrls(),
       });
     }
@@ -331,11 +353,16 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, settings);
     }
     if (p === '/api/live/start' && req.method === 'POST') {
-      const { url: u } = await readBody(req);
-      await startLive(String(u || ''));
-      return send(res, 200, liveState());
+      // One link, or several at once ({ urls: [...] } or one per line).
+      const body = await readBody(req);
+      const urls = [...new Set([].concat(body.urls || [], String(body.url || '').split(/[\s,]+/)).map((x) => String(x).trim()).filter(Boolean))];
+      if (!urls.length) throw new Error('Paste at least one Twitch channel link.');
+      const results = await Promise.all(urls.map((x) => startLive(x).then((v) => ({ ok: true, ...v }), (e) => ({ ok: false, url: x, error: e.message }))));
+      return send(res, 200, { results, ...liveState() });
     }
-    if (p === '/api/live/stop' && req.method === 'POST') { stopLive(); return send(res, 200, liveState()); }
+    if (p === '/api/live/stop' && req.method === 'POST') { stopAllLive(); return send(res, 200, liveState()); }
+    const stopOne = p.match(/^\/api\/live\/([\w]+)\/stop$/);
+    if (stopOne && req.method === 'POST') { stopLive(stopOne[1]); return send(res, 200, liveState()); }
     if (p === '/api/offline/start' && req.method === 'POST') {
       const { url: u, chat } = await readBody(req);
       return send(res, 200, await startOffline(String(u || ''), chat ? String(chat) : null));
@@ -386,6 +413,7 @@ server.listen(PORT, '0.0.0.0', () => {
   for (const u of lanUrls()) console.log(`  on your phone (same Wi-Fi):  ${u}`);
   if (!tools.ffmpeg) console.log('! ffmpeg not found — clips cannot be made. Install it from https://ffmpeg.org');
   if (!tools.ytdlp) console.log('! yt-dlp not found — run: pip install -U yt-dlp');
+  if (!tools.python) console.log('! Python + OpenCV not found — vertical clips will not get the facecam on top. Run: pip install "opencv-python-headless<5"');
 });
 
-process.on('SIGINT', () => { stopLive(); setTimeout(() => process.exit(0), 300); });
+process.on('SIGINT', () => { stopAllLive(); setTimeout(() => process.exit(0), 300); });
