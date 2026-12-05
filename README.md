@@ -2,7 +2,7 @@
 
 Automatically clips the best moments of a stream. It watches the chat (when chat suddenly moves much faster than its average, something just happened), and it can also listen to the stream (laughing, screaming, cheering, loud moments) and watch the streamer's face (big smile, jaw drop, wide eyes). Every clip gets a **hype score** so the best ones come first.
 
-- **Live mode**: press *Start live clipping* and paste one or more Twitch channel links (one per line). Each streamer gets its own card with a live chart and a Stop button; add more any time with *Add another streamer*. HypeClip records every stream and watches every chat separately; whenever a chat's speed jumps above that chat's own average by your %, it saves a clip of that stream.
+- **Live mode**: press *Start live clipping* and paste one or more Twitch, YouTube or Kick links (one per line, mixed is fine). Each streamer gets its own card with a live chart and a Stop button; add more any time with *Add another streamer*. HypeClip records every stream and watches every chat separately; whenever a chat's speed jumps above that chat's own average by your %, it saves a clip of that stream.
 - **Replay mode**: paste a past stream. HypeClip reads the whole chat replay, finds every hype moment, and cuts those parts out of the video.
 - **Recap**: all your clips with a player, how much chat jumped, what chat was spamming, and Share / Download / open-at-the-moment buttons.
 - **Settings**: the % (how much faster than average counts as hype), clip length before/after, cooldown between clips, and vertical 9:16 export for TikTok / Shorts / Reels.
@@ -50,7 +50,11 @@ HypeClip stays on your PC; a free Cloudflare quick tunnel gives it a public `htt
 | | Live | Replay |
 |---|---|---|
 | Twitch | yes (channel link) | yes, with the chat file: export the VOD chat as JSON with [TwitchDownloader](https://github.com/lay295/TwitchDownloader) and pick it in the form |
-| YouTube | not yet | yes, past livestreams that have a chat replay |
+| YouTube | yes (channel link like youtube.com/@name, or the live video link) | yes, past livestreams that have a chat replay |
+| Kick | yes (channel link) | not yet |
+
+- YouTube live: a channel link opens whatever that channel is streaming right now. HypeClip reads *Live chat* (every message), not the filtered *Top chat*. Gifted-membership bombs are ignored like Twitch gift subs.
+- Kick live: chat is read anonymously over Kick's own chat connection; hosts and gifted-sub bombs are ignored like Twitch raids. yt-dlp reads Kick's channel page for the chat room number, so keep yt-dlp up to date (`pip install -U yt-dlp`) if Kick stops working.
 
 Replay mode also takes a chat file for any video: a TwitchDownloader / chat-downloader JSON, a JSON list of `{time, message}`, or text lines like `[1:02:03] name: message`.
 
@@ -103,5 +107,5 @@ Posting the video directly to TikTok / YouTube / Instagram from the app would ne
 - Up to 8 streamers at once by default (`HYPECLIP_MAX_LIVE` to change). Each one is a full video download, so your internet speed is the real limit: a 1080p60 Twitch stream is about 8 Mbit/s.
 - At most 2 clips are encoded at the same time (`HYPECLIP_ENCODES`); the rest wait their turn.
 - When a stream changes mid-recording (ad break, streamer reconnects) HypeClip restarts that recording by itself; a clip that falls right on that moment can be a few seconds short.
-- Twitch ads shown to logged-out viewers can end up in live clips.
+- Twitch and Kick ads shown to logged-out viewers can end up in live clips.
 - `npm test` runs the detector, hype score and chat-parser tests.

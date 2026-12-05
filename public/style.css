@@ -192,3 +192,5 @@ textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
 .set-title { margin: 1.8rem 0 0; font-size: 1.1rem; }
 .settings .warn { border-radius: var(--r); }
 @media (max-width: 520px) { .meter { grid-template-columns: 7.5rem 1fr; } }
+.pill .plat { color: var(--muted); font-weight: 600; letter-spacing: 0; margin-left: .2rem; }
+.pill .plat:empty { display: none; }

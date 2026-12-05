@@ -91,7 +91,7 @@ function sessionCard(d) {
   el.innerHTML = `
     <div class="live-head">
       <div>
-        <div class="pill"><span class="rec-dot blink"></span>LIVE</div>
+        <div class="pill"><span class="rec-dot blink"></span>LIVE<span class="plat">${{ twitch: "Twitch", youtube: "YouTube", kick: "Kick" }[d.platform] || ""}</span></div>
         <h2><a target="_blank" rel="noopener"></a></h2>
         <p class="sub status"></p>
       </div>

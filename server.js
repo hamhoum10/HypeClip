@@ -9,7 +9,7 @@ import { TAG_LABELS } from './lib/signals.js';
 import { LiveSignals } from './lib/livesignals.js';
 import { analyzerStatus, analyzeAudio, analyzeFaces, stopAnalyzer } from './lib/analyzer.js';
 import { tools, videoInfo, cutFromReplay, makeThumbnail, LiveRecorder, detectFacecam, ytdlp } from './lib/media.js';
-import { parseUrl, twitchLiveChat, youtubeReplayChat, parseChatFile } from './lib/chat.js';
+import { parseUrl, twitchLiveChat, youtubeLiveChat, kickLiveChat, youtubeReplayChat, parseChatFile } from './lib/chat.js';
 import { createAuth } from './lib/auth.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -136,8 +136,8 @@ const MAX_LIVE = Number(process.env.HYPECLIP_MAX_LIVE) || 8;
 const lives = new Map(); // id -> session
 
 function sessionView(x) {
-  const { id, url, channel, status, startedAt, clipIds, recording, error } = x;
-  return { id, url, channel, status, startedAt, clipCount: clipIds.length, recording, error };
+  const { id, url, channel, platform, status, startedAt, clipIds, recording, error } = x;
+  return { id, url, channel, platform, status, startedAt, clipCount: clipIds.length, recording, error };
 }
 const liveState = () => ({ sessions: [...lives.values()].map(sessionView) });
 const emitLive = () => emit('live', liveState());
@@ -146,19 +146,42 @@ function setSession(session, patch) {
   if (lives.get(session.id) === session) emitLive();
 }
 
-async function startLive(rawUrl) {
+const PLATFORM_NAMES = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick' };
+
+// Live link → { platform, channel, url, key, videoId? }. YouTube links are
+// looked up to find the livestream that is on right now.
+async function resolveLive(rawUrl) {
   const p = parseUrl(rawUrl);
-  if (p.platform !== 'twitch' || p.kind !== 'channel') {
-    throw new Error(`"${rawUrl}" isn't a Twitch channel link. Paste links like https://twitch.tv/channelname`);
+  if ((p.platform === 'twitch' || p.platform === 'kick') && p.kind === 'channel') {
+    return { ...p, key: `${p.platform}:${p.channel}` };
   }
-  if ([...lives.values()].some((x) => x.channel === p.channel)) throw new Error(`${p.channel} is already being clipped.`);
+  if (p.platform === 'youtube') {
+    let info;
+    try {
+      info = await videoInfo(p.url);
+    } catch (e) {
+      if (/not currently live|is not live|no live|offline|upcoming|will begin|premieres? in/i.test(e.message)) throw new Error(`${p.channel || 'That YouTube channel'} is not live right now.`);
+      throw new Error('Could not open that YouTube link: ' + e.message.split('\n').pop().replace(/^ERROR:\s*(\[[^\]]+\]\s*)*/, ''));
+    }
+    if (!info.isLive) throw new Error(`"${info.title}" is not live right now. For past streams use Replay.`);
+    return { platform: 'youtube', kind: 'live', videoId: info.id, channel: info.uploader || p.channel || info.id, title: info.title,
+      url: `https://www.youtube.com/watch?v=${info.id}`, key: `youtube:${info.id}` };
+  }
+  if (p.platform === 'kick' && p.kind === 'vod') throw new Error('Kick replays are not supported yet. Paste the channel link (https://kick.com/name) while they are live.');
+  throw new Error(`"${rawUrl}" isn't a live channel link. Paste links like https://twitch.tv/name, https://kick.com/name or https://youtube.com/@name`);
+}
+
+async function startLive(rawUrl) {
+  if (lives.size >= MAX_LIVE) throw new Error(`You can clip up to ${MAX_LIVE} streamers at once. Stop one first.`);
+  const p = await resolveLive(rawUrl);
+  if ([...lives.values()].some((x) => x.key === p.key)) throw new Error(`${p.channel} is already being clipped.`);
   if (lives.size >= MAX_LIVE) throw new Error(`You can clip up to ${MAX_LIVE} streamers at once. Stop one first.`);
   const s = { ...settings };
   const judge = createJudge(s);
   const { det, meter } = judge;
   const session = {
-    id: newId(), url: p.url, channel: p.channel, status: 'Starting…', startedAt: Date.now(), clipIds: [],
-    recording: false, settings: s, judge, history: [],
+    id: newId(), url: p.url, channel: p.channel, platform: p.platform, key: p.key, title: p.title,
+    status: 'Starting…', startedAt: Date.now(), clipIds: [], recording: false, settings: s, judge, history: [],
   };
   lives.set(session.id, session);
   emitLive();
@@ -179,23 +202,27 @@ async function startLive(rawUrl) {
   } catch (e) {
     session.recorder.stop();
     if (active()) { lives.delete(session.id); emitLive(); }
-    throw new Error(/not currently live|offline/i.test(e.message) ? `${p.channel} is not live right now.` : `Could not open ${p.channel}'s stream: ` + e.message);
+    throw new Error(/not currently live|not live|offline/i.test(e.message) ? `${p.channel} is not live on ${PLATFORM_NAMES[p.platform]} right now.` : `Could not open ${p.channel}'s stream: ` + e.message);
   }
   if (!active()) return sessionView(session); // stopped while starting
   setSession(session, { recording: true, status: 'Watching chat and recording…' });
 
-  session.chat = twitchLiveChat(p.channel, {
+  const chatHandlers = {
     onMessage: (t, text) => det.push(t / 1000, text),
     onFlood: (t, f) => {
       meter.addQuiet(t / 1000 - 2, t / 1000 + f.sec, f.kind);
       if (s.ignoreRaids) {
-        const what = f.kind === 'raid' ? `Raid with ${f.viewers.toLocaleString()} viewers` : `${f.gifts} gifted subs`;
+        const gifts = p.platform === 'youtube' ? 'gifted memberships' : 'gifted subs';
+        const what = f.kind === 'raid' ? `${p.platform === 'kick' ? 'Host' : 'Raid'} with ${f.viewers.toLocaleString()} viewers` : `${f.gifts} ${gifts}`;
         emit('log', { id: session.id, text: `${what} — ignoring the chat flood for ${Math.round(f.sec)} s` });
       }
     },
     onStatus: (m) => emit('log', { id: session.id, text: m }),
     onError: (e) => setSession(session, { error: e.message, status: e.message }),
-  });
+  };
+  session.chat = p.platform === 'youtube' ? youtubeLiveChat(p.videoId, chatHandlers)
+    : p.platform === 'kick' ? kickLiveChat(p.channel, WORK_DIR, chatHandlers)
+      : twitchLiveChat(p.channel, chatHandlers);
 
   // Every second: count chat, then decide about the moment the sound/face
   // check has caught up to (a few seconds behind, or now if it is off).
@@ -237,7 +264,7 @@ function onLiveSpike(session, spike) {
   const clip = {
     id: newId(), mode: 'live', status: 'processing', createdAt: Date.now(),
     title: `${label(spike)} — ${session.channel}`,
-    source: { platform: 'twitch', url: session.url, title: session.channel, channel: session.channel },
+    source: { platform: session.platform, url: session.url, title: session.title || session.channel, channel: session.channel },
     momentAt: atMs, duration: s.beforeSec + s.afterSec, vertical: s.vertical, stats: momentStats(spike),
     ...hypeInfo(spike), link: session.url,
   };
