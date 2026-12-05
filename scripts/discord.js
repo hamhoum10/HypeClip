@@ -25,7 +25,10 @@ const log = (m) => console.log(`[${time()}] ${m}`);
 const runner = new OnlineRunner({ onOutput: (t) => process.stdout.write(t) });
 
 let owner = null;
-const allowed = (id) => id === owner || (config.allow || []).includes(id) || (config.allow || []).includes('*');
+// Read the list each time, so people added to discord.json work without a restart.
+const readConfig = () => { try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return config; } };
+const allowList = () => readConfig().allow || [];
+const allowed = (id) => { const list = allowList(); return id === owner || list.includes(id) || list.includes('*'); };
 
 let api;
 const gateway = connectGateway(token, {
@@ -43,7 +46,8 @@ const gateway = connectGateway(token, {
     if (it.type !== 2 || it.data?.name !== 'hypeclip') return;
     const user = it.member?.user || it.user;
     const sub = it.data.options?.[0]?.name;
-    log(`${user?.username} asked: /hypeclip ${sub}`);
+    const name = readConfig().names?.[user?.id];
+    log(`${user?.username}${name ? ` (${name})` : ''} asked: /hypeclip ${sub}`);
     await api.defer(it);
     await api.reply(it, await handleCommand(sub, user?.id, { runner, allowed }));
   },

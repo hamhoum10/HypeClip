@@ -46,7 +46,7 @@ const answer = await ask(had ? `Others [${had}]: ` : 'Others: ');
 const allow = (answer || had).split(/[\s,]+/).filter((x) => x === '*' || /^\d{15,22}$/.test(x));
 
 fs.mkdirSync(DATA, { recursive: true });
-fs.writeFileSync(CONFIG, JSON.stringify({ token, allow }, null, 2));
+fs.writeFileSync(CONFIG, JSON.stringify({ ...old, token, allow }, null, 2));
 console.log(`
 Saved. Add the bot to your Discord server with this link:
 

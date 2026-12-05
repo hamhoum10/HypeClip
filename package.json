@@ -15,6 +15,7 @@
     "test": "node --test",
     "get-tools": "node scripts/get-tools.js",
     "discord": "node scripts/discord.js",
-    "discord-setup": "node scripts/discord-setup.js"
+    "discord-setup": "node scripts/discord-setup.js",
+    "friends": "node scripts/friends.js"
   }
 }

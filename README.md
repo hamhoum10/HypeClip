@@ -63,7 +63,13 @@ In Discord, in a server with the bot or in a DM to it:
 - `/hypeclip status`: the current link, or whether it's offline.
 - `/hypeclip stop`: takes HypeClip offline again.
 
-Only the person who asked sees the reply. The link still needs the HypeClip password, and it changes on every start. The bot token is kept in `data/discord.json`; don't share it.
+Who else may use the bot (you, its owner, always can):
+
+- `npm run friends`: the list, with a name next to each ID.
+- `npm run friends add`: asks for their Discord user ID and a name so you know who it is (or `npm run friends add 623962646353543174 Sara`). To get an ID: Discord settings → Advanced → Developer Mode, then right-click a name → Copy User ID.
+- `npm run friends remove Sara` (a name or an ID).
+
+Changes work right away, no need to restart the bot. Only the person who asked sees the reply. The link still needs the HypeClip password, and it changes on every start. The bot token is kept in `data/discord.json`; don't share it.
 
 ## What works with what
 
