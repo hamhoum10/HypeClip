@@ -18,7 +18,6 @@ Needs on the computer that runs it:
 - Optional, for the facecam layout: Python with OpenCV 4: `pip install "opencv-python-headless<5"` (OpenCV 5 dropped the face detector used here). Found automatically; or set `HYPECLIP_PYTHON`.
 
 ```bash
-cd hypeclip
 npm start
 ```
 
@@ -57,7 +56,7 @@ Posting the video directly to TikTok / YouTube / Instagram from the app would ne
 
 ## Notes
 
-- Clips and settings live in `hypeclip/data/` (not committed).
+- Clips and settings live in `data/` (not committed).
 - Live recording keeps only the last few minutes of video per streamer on disk.
 - Up to 8 streamers at once by default (`HYPECLIP_MAX_LIVE` to change). Each one is a full video download, so your internet speed is the real limit: a 1080p60 Twitch stream is about 8 Mbit/s.
 - At most 2 clips are encoded at the same time (`HYPECLIP_ENCODES`); the rest wait their turn.
