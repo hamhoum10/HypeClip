@@ -8,8 +8,8 @@ import { createJudge, describeMoment, analyzeReplay, DEFAULT_SETTINGS } from './
 import { TAG_LABELS } from './lib/signals.js';
 import { LiveSignals } from './lib/livesignals.js';
 import { analyzerStatus, analyzeAudio, analyzeFaces, stopAnalyzer } from './lib/analyzer.js';
-import { tools, videoInfo, cutFromReplay, makeThumbnail, LiveRecorder, detectFacecam, ytdlp } from './lib/media.js';
-import { parseUrl, twitchLiveChat, youtubeLiveChat, kickLiveChat, youtubeReplayChat, parseChatFile } from './lib/chat.js';
+import { tools, videoInfo, cutFromReplay, cutFromHls, hlsReplayInput, makeThumbnail, LiveRecorder, detectFacecam, ytdlp } from './lib/media.js';
+import { parseUrl, twitchLiveChat, youtubeLiveChat, kickLiveChat, youtubeReplayChat, twitchReplayChat, twitchDownloaderPath, parseChatFile } from './lib/chat.js';
 import { createAuth } from './lib/auth.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -326,10 +326,16 @@ async function startOffline(rawUrl, chatText) {
   const p = parseUrl(rawUrl);
   if (!p.url) throw new Error('That does not look like a link.');
   if (p.platform === 'twitch' && p.kind !== 'vod') throw new Error('For Twitch, paste a past broadcast link like https://twitch.tv/videos/123456789');
-  if (!chatText && p.platform !== 'youtube') {
-    throw new Error(p.platform === 'twitch'
-      ? 'For Twitch replays, add the chat file too (export it with TwitchDownloader as JSON).'
-      : 'Paste a YouTube livestream replay, or a Twitch replay plus its chat file.');
+  if (p.platform === 'kick' && p.kind !== 'vod') throw new Error('For Kick, paste a past broadcast link like https://kick.com/name/videos/…');
+  // Kick does not share replay chat: those replays are judged on sound (and faces).
+  const soundOnly = !chatText && p.platform === 'kick';
+  if (soundOnly && !(settings.useSound && analyzerStatus.available)) {
+    throw new Error(analyzerStatus.available
+      ? 'Kick replays have no chat to read, so HypeClip listens to the sound instead. Turn on "Listen to the sound" in Settings.'
+      : `Kick replays have no chat to read, so HypeClip needs the sound check, which is off on this computer: ${analyzerStatus.problem}.`);
+  }
+  if (!chatText && !['youtube', 'twitch', 'kick'].includes(p.platform)) {
+    throw new Error('Paste a Twitch, YouTube or Kick replay link, or add a chat file for other videos.');
   }
   const s = { ...settings };
   const job = { id: newId(), url: p.url, title: p.url, step: 'Reading video info…', progress: 0, clipIds: [], done: false, settings: s };
@@ -337,33 +343,40 @@ async function startOffline(rawUrl, chatText) {
   emit('job', jobView(job));
 
   (async () => {
-    const info = await videoInfo(p.url);
+    const info = await videoInfo(p.url).catch((e) => {
+      if (/subscriber-only|must be logged in/i.test(e.message)) throw new Error('This replay is for subscribers only, so HypeClip cannot download it. Try a public replay.');
+      throw new Error(e.message.split(/\r?\n/).filter(Boolean).pop().replace(/^ERROR:\s*(\[[^\]]+\]\s*)*/, ''));
+    });
     if (info.isLive) throw new Error('This stream is still live. Use Live mode for it.');
     const src = { platform: p.platform, url: info.webpageUrl, title: info.title, channel: info.uploader };
     updJob(job, { title: info.title, duration: info.duration, step: 'Getting the chat…' });
 
-    let messages;
+    const jobDir = path.join(WORK_DIR, 'job-' + job.id);
+    const step = (m) => updJob(job, { step: m });
+    let messages = [];
     if (chatText) messages = parseChatFile(chatText);
-    else messages = await youtubeReplayChat(p.url, path.join(WORK_DIR, 'job-' + job.id), (m) => updJob(job, { step: m }));
+    else if (p.platform === 'youtube') messages = await youtubeReplayChat(p.url, jobDir, step);
+    else if (p.platform === 'twitch') messages = await twitchReplayChat(info.id.replace(/^v/, ''), jobDir, step);
     if (job.cancelled) return;
-    if (messages.length < 20) throw new Error(`Only found ${messages.length} chat messages — not enough to find hype moments.`);
+    if (!soundOnly && messages.length < 20) throw new Error(`Only found ${messages.length} chat messages — not enough to find hype moments.`);
 
     let sound = [];
     if (s.useSound && analyzerStatus.available) {
       try {
-        sound = await replaySound(p.url, info.duration, path.join(WORK_DIR, 'job-' + job.id), (m) => updJob(job, { step: m }));
+        sound = await replaySound(p.url, p.platform, info.duration, path.join(WORK_DIR, 'job-' + job.id), (m) => updJob(job, { step: m }));
       } catch (e) {
         if (job.cancelled) return;
+        if (soundOnly) throw new Error(`Could not listen to the sound: ${e.message}`);
         updJob(job, { step: `Could not listen to the sound (${e.message}); using chat only.` });
       }
       if (job.cancelled) return;
     }
 
-    updJob(job, { step: `Analyzing ${messages.length.toLocaleString()} chat messages${sound.length ? ' and the sound' : ''}…` });
+    updJob(job, { step: soundOnly ? 'Looking for laughs, screams and loud moments…' : `Analyzing ${messages.length.toLocaleString()} chat messages${sound.length ? ' and the sound' : ''}…` });
     const { spikes, timeline, judge } = analyzeReplay(messages, s, { sound });
     updJob(job, {
       timeline, spikes: spikes.map((x) => ({ at: x.at, increasePct: x.increasePct, score: x.score })),
-      step: spikes.length ? `Found ${spikes.length} hype moment${spikes.length > 1 ? 's' : ''}. Cutting clips…` : 'No hype moments found. Try a lower % in Settings.',
+      step: spikes.length ? `Found ${spikes.length} hype moment${spikes.length > 1 ? 's' : ''}. Cutting clips…` : soundOnly ? 'No hype moments found. Try a lower hype score in Settings.' : 'No hype moments found. Try a lower % in Settings.',
     });
 
     const pending = spikes.map((sp) => {
@@ -384,7 +397,7 @@ async function startOffline(rawUrl, chatText) {
       const clip = pending[i];
       if (job.cancelled) { Object.assign(clip, { status: 'error', error: 'Cancelled.' }); clipUpdated(clip); continue; }
       updJob(job, { step: `Cutting clip ${i + 1} of ${pending.length} (at ${clip.momentLabel})…`, progress: i / pending.length });
-      await finishClip(clip, (file) => cutFromReplay(p.url, clip.start, clip.duration, file, clipOpts(s)));
+      await finishClip(clip, (file) => (p.platform === 'kick' ? cutFromHls : cutFromReplay)(p.url, clip.start, clip.duration, file, clipOpts(s)));
       if (s.useFace && clip.status === 'ready' && analyzerStatus.available && !job.cancelled) {
         // Look at the streamer's face in the finished clip and score it again.
         try {
@@ -407,8 +420,16 @@ async function startOffline(rawUrl, chatText) {
 }
 
 // Whole-video sound for a replay: download only the audio, then listen to it.
-async function replaySound(url, duration, dir, onStep) {
+async function replaySound(url, platform, duration, dir, onStep) {
   fs.mkdirSync(dir, { recursive: true });
+  const listenTime = `${duration ? hms(duration) : 'the video'} of sound (about ${Math.max(1, Math.round((duration || 600) / 1800))} min)`;
+  if (platform === 'kick') {
+    // Kick replays: listen straight from the playlist, without Kick's intro
+    // (its sound format differs and would stop ffmpeg after a few seconds).
+    const { input } = await hlsReplayInput(url, path.join(dir, 'replay.m3u8'));
+    onStep(`Listening to ${listenTime}…`);
+    return analyzeAudio(input, 0, dir, { timeoutMs: Math.max(1800000, (duration || 3600) * 400) });
+  }
   onStep('Downloading the sound to listen for laughs and screams…');
   let last = 0;
   await ytdlp(['-f', 'bestaudio/worstaudio/worst', '--no-playlist', '--no-warnings', '--no-part', '-o', path.join(dir, 'audio.%(ext)s'), url], {
@@ -421,7 +442,7 @@ async function replaySound(url, duration, dir, onStep) {
   const name = fs.readdirSync(dir).find((f) => /^audio\.\w+$/.test(f));
   if (!name) throw new Error('no audio');
   const file = path.join(dir, name);
-  onStep(`Listening to ${duration ? hms(duration) : 'the video'} of sound (about ${Math.max(1, Math.round((duration || 600) / 1800))} min)…`);
+  onStep(`Listening to ${listenTime}…`);
   try {
     return await analyzeAudio(['-i', file], 0, dir, { timeoutMs: Math.max(600000, (duration || 3600) * 200) });
   } finally {
@@ -512,7 +533,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/status' && req.method === 'GET') {
       return send(res, 200, {
-        tools: { ytdlp: !!tools.ytdlp, ffmpeg: !!tools.ffmpeg, facecam: !!tools.python, signals: analyzerStatus.available, signalsProblem: analyzerStatus.problem },
+        tools: { ytdlp: !!tools.ytdlp, ffmpeg: !!tools.ffmpeg, facecam: !!tools.python, signals: analyzerStatus.available, signalsProblem: analyzerStatus.problem, twitchChat: !!twitchDownloaderPath() },
         settings, live: liveState(),
         jobs: [...jobs.values()].map(jobView).reverse(), lan: lanUrls(),
       });

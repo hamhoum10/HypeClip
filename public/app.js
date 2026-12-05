@@ -225,18 +225,30 @@ addEventListener('resize', () => { drawLive(); state.jobs.forEach(renderJob); })
 
 // ---------- offline ----------
 $('#offPaste').addEventListener('click', () => pasteInto($('#offUrl')));
-$('#offUrl').addEventListener('input', () => { $('#chatFileRow').hidden = !/twitch\.tv/i.test($('#offUrl').value); });
+// Tell the user up front where the chat will come from.
+function offlineHint() {
+  const u = $('#offUrl').value;
+  const tools = state.tools || {};
+  let hint = '';
+  if (/kick\.com/i.test(u)) hint = tools.signals
+    ? "Kick doesn't share replay chat, so HypeClip finds the moments by listening to the sound (laughs, screams, loud moments) and watching the streamer's face."
+    : "Kick doesn't share replay chat, and the sound check is off on this computer, so Kick replays can't be clipped yet (see Settings).";
+  else if (/twitch\.tv/i.test(u) && !tools.twitchChat) hint = 'To get Twitch chat automatically, run "npm run get-tools" once on the computer running HypeClip. Or add a chat file below.';
+  $('#offHint').textContent = hint;
+  $('#offHint').hidden = !hint;
+}
+$('#offUrl').addEventListener('input', offlineHint);
 $('#offForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = $('#offForm .primary');
   btn.disabled = true; $('#offErr').textContent = '';
   try {
     const f = $('#chatFile').files[0];
-    const chat = f && !$('#chatFileRow').hidden ? await f.text() : undefined;
+    const chat = f ? await f.text() : undefined;
     const job = await api('/api/offline/start', { method: 'POST', body: { url: $('#offUrl').value, chat } });
     state.jobs.set(job.id, job);
     renderJob(job);
-    $('#offUrl').value = ''; $('#chatFile').value = ''; $('#chatFileRow').hidden = true;
+    $('#offUrl').value = ''; $('#chatFile').value = ''; $('#chatFileRow').open = false; offlineHint();
   } catch (err) { $('#offErr').textContent = err.message; }
   btn.disabled = false;
 });
@@ -428,6 +440,7 @@ $('#setReset').addEventListener('click', async () => fillSettings(await api('/ap
 async function init() {
   const s = await api('/api/status');
   fillSettings(s.settings);
+  state.tools = s.tools;
   const miss = [!s.tools.ffmpeg && 'ffmpeg', !s.tools.ytdlp && 'yt-dlp'].filter(Boolean);
   if (!s.tools.facecam) $('#facecamHint').textContent = 'Facecam detection needs Python with OpenCV on the computer running HypeClip: pip install "opencv-python-headless<5". Until then vertical clips are cropped from the middle.';
   if (!s.tools.signals) {

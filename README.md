@@ -3,7 +3,7 @@
 Automatically clips the best moments of a stream. It watches the chat (when chat suddenly moves much faster than its average, something just happened), and it can also listen to the stream (laughing, screaming, cheering, loud moments) and watch the streamer's face (big smile, jaw drop, wide eyes). Every clip gets a **hype score** so the best ones come first.
 
 - **Live mode**: press *Start live clipping* and paste one or more Twitch, YouTube or Kick links (one per line, mixed is fine). Each streamer gets its own card with a live chart and a Stop button; add more any time with *Add another streamer*. HypeClip records every stream and watches every chat separately; whenever a chat's speed jumps above that chat's own average by your %, it saves a clip of that stream.
-- **Replay mode**: paste a past stream. HypeClip reads the whole chat replay, finds every hype moment, and cuts those parts out of the video.
+- **Replay mode**: paste a past stream from Twitch, YouTube or Kick. HypeClip gets the chat replay by itself, finds every hype moment, and cuts those parts out of the video. (Kick doesn't share replay chat, so Kick replays are judged on the sound and the streamer's face.)
 - **Recap**: all your clips with a player, how much chat jumped, what chat was spamming, and Share / Download / open-at-the-moment buttons.
 - **Settings**: the % (how much faster than average counts as hype), clip length before/after, cooldown between clips, and vertical 9:16 export for TikTok / Shorts / Reels.
 - **Smarter clips** (Settings): sound, face and chat-word signals, ignoring raids and gift-sub floods, and a hype score that can clip a moment on its own (a big laugh or a scream that chat is slow to react to). Recap shows badges like 😂 laughing, 😱 screaming, 😲 jaw drop, and can sort *Best first*.
@@ -23,6 +23,7 @@ Needs on the computer that runs it:
   npm run get-models
   ```
   (MediaPipe installs OpenCV 5 by default; the second package keeps OpenCV 4. If you had `opencv-python-headless` installed, uninstall it first so only one OpenCV is left.) Without these, HypeClip works on chat alone and says so in Settings.
+- For Twitch replays: TwitchDownloaderCLI (open source, [lay295/TwitchDownloader](https://github.com/lay295/TwitchDownloader), about 40 MB) reads the replay chat. Download it into `tools/` once with `npm run get-tools` (or set `TWITCH_DOWNLOADER` to its path). Without it, Twitch replays need a chat file.
 
 ```bash
 npm start
@@ -49,12 +50,13 @@ HypeClip stays on your PC; a free Cloudflare quick tunnel gives it a public `htt
 
 | | Live | Replay |
 |---|---|---|
-| Twitch | yes (channel link) | yes, with the chat file: export the VOD chat as JSON with [TwitchDownloader](https://github.com/lay295/TwitchDownloader) and pick it in the form |
+| Twitch | yes (channel link) | yes, past broadcasts (twitch.tv/videos/…); chat is downloaded automatically. Subscriber-only replays can't be downloaded |
 | YouTube | yes (channel link like youtube.com/@name, or the live video link) | yes, past livestreams that have a chat replay |
-| Kick | yes (channel link) | not yet |
+| Kick | yes (channel link) | yes (kick.com/name/videos/…), from the sound and face only: Kick doesn't share replay chat |
 
 - YouTube live: a channel link opens whatever that channel is streaming right now. HypeClip reads *Live chat* (every message), not the filtered *Top chat*. Gifted-membership bombs are ignored like Twitch gift subs.
 - Kick live: chat is read anonymously over Kick's own chat connection; hosts and gifted-sub bombs are ignored like Twitch raids. yt-dlp reads Kick's channel page for the chat room number, so keep yt-dlp up to date (`pip install -U yt-dlp`) if Kick stops working.
+- Kick replays: Kick puts a few-second intro at the start of every replay, with sound in a different format. HypeClip skips it and reads the replay straight from Kick's playlist, so moment times can be a few seconds off from Kick's own player.
 
 Replay mode also takes a chat file for any video: a TwitchDownloader / chat-downloader JSON, a JSON list of `{time, message}`, or text lines like `[1:02:03] name: message`.
 

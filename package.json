@@ -4,12 +4,15 @@
   "description": "Automatically clips the hype moments of a stream by watching how fast chat is moving.",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node server.js",
     "online": "node scripts/online.js",
     "set-password": "node scripts/set-password.js",
     "get-models": "node scripts/get-models.js",
-    "test": "node --test"
+    "test": "node --test",
+    "get-tools": "node scripts/get-tools.js"
   }
 }

@@ -51,18 +51,19 @@
     <!-- OFFLINE -->
     <section id="tab-offline" class="panel" hidden>
       <h1>Clip a replay</h1>
-      <p class="sub">Paste a past stream. HypeClip reads the whole chat replay, finds every hype moment and cuts the clips.</p>
+      <p class="sub">Paste a past stream from Twitch, YouTube or Kick. HypeClip gets the chat replay by itself, finds every hype moment and cuts the clips.</p>
       <form id="offForm" class="url-form">
         <label for="offUrl">Replay link</label>
         <div class="row">
-          <input id="offUrl" type="url" inputmode="url" placeholder="https://youtube.com/watch?v=…  or  https://twitch.tv/videos/…" autocomplete="off" required>
+          <input id="offUrl" type="url" inputmode="url" placeholder="https://twitch.tv/videos/…  ·  youtube.com/watch?v=…  ·  kick.com/name/videos/…" autocomplete="off" required>
           <button type="button" class="ghost" id="offPaste">Paste</button>
         </div>
-        <div id="chatFileRow" hidden>
-          <label for="chatFile">Chat file <span class="muted">(needed for Twitch)</span></label>
+        <p class="hint" id="offHint" hidden></p>
+        <details id="chatFileRow" class="chat-file">
+          <summary>Use my own chat file <span class="muted">(optional)</span></summary>
           <input id="chatFile" type="file" accept=".json,.txt,.csv,.log">
-          <p class="hint">Export the replay chat as JSON with <a href="https://github.com/lay295/TwitchDownloader" target="_blank" rel="noopener">TwitchDownloader</a> (Chat Download → JSON), then pick the file here.</p>
-        </div>
+          <p class="hint">Only needed for videos HypeClip can't get the chat of. Takes a <a href="https://github.com/lay295/TwitchDownloader" target="_blank" rel="noopener">TwitchDownloader</a> / chat-downloader JSON, or text lines like <code>[1:02:03] name: message</code>.</p>
+        </details>
         <button class="primary" type="submit">Find the clips</button>
         <p class="err" id="offErr"></p>
       </form>
