@@ -1,4 +1,5 @@
 import { buildFrames, chunkWords, drawAll } from './captions.js';
+import { sysWatch } from './system.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -38,6 +39,7 @@ function showTab(name) {
   if (name === 'recap') { state.seen = state.clips.length; localStorage.seenClips = state.seen; updateBadge(); }
   if (name === 'live') drawLive();
   if (name === 'offline') state.jobs.forEach(renderJob);
+  sysWatch(name === 'system');
   history.replaceState(null, '', '#' + name);
 }
 $$('.tabs button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -292,9 +294,9 @@ function renderJob(j) {
 // ---------- recap ----------
 $('#clipSort').value = state.sort;
 $('#clipSort').addEventListener('change', (e) => { state.sort = localStorage.clipSort = e.target.value; renderClips(); });
-$$('.filters button').forEach((b) => b.addEventListener('click', () => {
+$$('.filters button[data-filter]').forEach((b) => b.addEventListener('click', () => {
   state.filter = b.dataset.filter;
-  $$('.filters button').forEach((x) => x.classList.toggle('on', x === b));
+  $$('.filters button[data-filter]').forEach((x) => x.classList.toggle('on', x === b));
   renderClips();
 }));
 
@@ -641,7 +643,7 @@ async function init() {
     settings: fillSettings,
   });
 
-  showTab(['live', 'offline', 'recap', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'live');
+  showTab(['live', 'offline', 'recap', 'system', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'live');
 }
 // Live updates: a stream (instant) when it gets through, otherwise ask every
 // 2 s. Cloudflare's free quick tunnel holds streams back, so over the public

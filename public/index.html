@@ -16,6 +16,7 @@
       <button role="tab" data-tab="live" aria-selected="true"><span class="ico">●</span>Live</button>
       <button role="tab" data-tab="offline"><span class="ico">⟲</span>Replay</button>
       <button role="tab" data-tab="recap"><span class="ico">▦</span>Recap <b class="badge" id="clipBadge" hidden></b></button>
+      <button role="tab" data-tab="system"><span class="ico">▤</span>System</button>
       <button role="tab" data-tab="settings"><span class="ico">⚙</span>Settings</button>
     </nav>
   </header>
@@ -83,6 +84,33 @@
       </div>
       <div id="clipGrid" class="grid"></div>
       <p class="empty" id="clipEmpty">No clips yet. Start Live or Replay mode and they will show up here.</p>
+    </section>
+
+    <!-- SYSTEM -->
+    <section id="tab-system" class="panel" hidden>
+      <div class="sys-head">
+        <h1>System</h1>
+        <span class="muted" id="sysInfo"></span>
+      </div>
+      <p class="err" id="sysErr" hidden></p>
+      <div class="sys-tiles" id="sysTiles"><p class="empty">Reading the PC…</p></div>
+      <div class="sys-cols">
+        <div class="sys-box">
+          <h3>Temperatures</h3>
+          <div id="sysTemps"></div>
+        </div>
+        <div class="sys-box">
+          <h3>Disks</h3>
+          <div id="sysDisks"></div>
+        </div>
+      </div>
+      <div class="sys-box">
+        <div class="sys-box-head">
+          <h3>Using the most</h3>
+          <div class="filters" id="sysSort"><button type="button" data-sort="cpu" class="on">CPU</button><button type="button" data-sort="mem">RAM</button></div>
+        </div>
+        <table class="sys-procs"><thead><tr><th>Program</th><th>CPU</th><th>RAM</th></tr></thead><tbody id="sysProcs"></tbody></table>
+      </div>
     </section>
 
     <!-- SETTINGS -->

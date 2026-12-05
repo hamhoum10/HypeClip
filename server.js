@@ -12,6 +12,7 @@ import { analyzerStatus, analyzeAudio, analyzeFaces, stopAnalyzer } from './lib/
 import { tools, ffmpeg, videoInfo, cutFromReplay, cutFromHls, hlsReplayInput, makeThumbnail, LiveRecorder, detectFacecam, ytdlp } from './lib/media.js';
 import { parseUrl, twitchLiveChat, youtubeLiveChat, kickLiveChat, youtubeReplayChat, twitchReplayChat, twitchDownloaderPath, parseChatFile } from './lib/chat.js';
 import { createAuth } from './lib/auth.js';
+import { systemStatus } from './lib/sysinfo.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = process.env.HYPECLIP_DATA || path.join(ROOT, 'data');
@@ -647,6 +648,7 @@ const server = http.createServer(async (req, res) => {
         jobs: [...jobs.values()].map(jobView).reverse(), lan: lanUrls(),
       });
     }
+    if (p === '/api/system' && req.method === 'GET') return send(res, 200, await systemStatus());
     if (p === '/api/settings' && req.method === 'PUT') {
       settings = cleanSettings(await readBody(req));
       writeJson(SETTINGS_FILE, settings);
