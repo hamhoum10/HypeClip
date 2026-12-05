@@ -187,8 +187,11 @@ def main(paths):
     _, hits, face, box = max(picks, key=lambda p: (round(p[0], 2), p[1]))
 
     face_share = face[2] / W
-    if box is None and face_share > 0.11:
-        # Big face and no overlay border: the stream itself is the camera.
+    face_cx = (face[0] + face[2] / 2) / W
+    # Big face and no overlay border: the stream itself is the camera. A mid-size
+    # face counts only near the middle: one near a side is a borderless facecam
+    # (green-screen cams have no border) with gameplay or a video next to it.
+    if box is None and (face_share > 0.16 or (face_share > 0.11 and 0.3 < face_cx < 0.7)):
         return {'kind': 'camera', 'face': frac(face, W, H), 'hits': hits, 'frames': len(frames)}
     if box is None:
         box, how = guess_box(face, W, H), 'guess'
