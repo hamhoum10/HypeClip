@@ -13,6 +13,8 @@
     "set-password": "node scripts/set-password.js",
     "get-models": "node scripts/get-models.js",
     "test": "node --test",
-    "get-tools": "node scripts/get-tools.js"
+    "get-tools": "node scripts/get-tools.js",
+    "discord": "node scripts/discord.js",
+    "discord-setup": "node scripts/discord-setup.js"
   }
 }

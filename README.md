@@ -45,6 +45,24 @@ HypeClip stays on your PC; a free Cloudflare quick tunnel gives it a public `htt
 - Wrong passwords lock that address out for a minute, then longer each time. Change the password any time with `npm run set-password`; that logs out every other device.
 - Over the tunnel, live charts update every 2 seconds instead of instantly (Cloudflare holds streamed updates back on free tunnels, so the app asks for them instead).
 - Because it's https, the phone's **Share…** button can send clips straight to TikTok, Instagram, etc.
+- If HypeClip is already open on the PC (`npm start`), `npm run online` just gives that one an address.
+
+### Start it from Discord
+
+A small Discord bot on your PC puts HypeClip online when you ask and answers with the link, so you don't need to be at the PC.
+
+1. Do steps 1–2 above (cloudflared and a password).
+2. Make your own bot at https://discord.com/developers/applications → **New Application** → **Bot** → **Reset Token**, and copy the token.
+3. `npm run discord-setup`: paste the token and say who else may use it (Discord user IDs; you, the bot's owner, always can). It prints a link to add the bot to your server.
+4. `npm run discord` and keep that window open. It uses almost nothing while it waits.
+
+In Discord, in a server with the bot or in a DM to it:
+
+- `/hypeclip start`: starts HypeClip with an online address and replies with the link.
+- `/hypeclip status`: the current link, or whether it's offline.
+- `/hypeclip stop`: takes HypeClip offline again.
+
+Only the person who asked sees the reply. The link still needs the HypeClip password, and it changes on every start. The bot token is kept in `data/discord.json`; don't share it.
 
 ## What works with what
 

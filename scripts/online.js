@@ -49,10 +49,15 @@ function stopAll() {
 process.on('SIGINT', stopAll);
 process.on('SIGTERM', stopAll);
 
-// 1) the app
-const app = spawn(process.execPath, [path.join(ROOT, 'server.js')], { stdio: 'inherit', env: { ...process.env, PORT: String(PORT) } });
-children.add(app);
-app.on('exit', (code) => { if (!stopping) { console.log(`HypeClip stopped (${code}).`); stopAll(); } });
+// 1) the app (unless it is already running on this PC: then only add the address)
+const running = await fetch(`http://localhost:${PORT}/api/whoami`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
+if (running) {
+  console.log(`HypeClip is already running on this PC (port ${PORT}); giving it an online address.`);
+} else {
+  const app = spawn(process.execPath, [path.join(ROOT, 'server.js')], { stdio: 'inherit', env: { ...process.env, PORT: String(PORT) } });
+  children.add(app);
+  app.on('exit', (code) => { if (!stopping) { console.log(`HypeClip stopped (${code}).`); stopAll(); } });
+}
 
 // 2) the tunnel (restarted if it drops)
 let restarts = 0;
