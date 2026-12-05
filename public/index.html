@@ -156,6 +156,35 @@
     </form>
   </dialog>
 
+  <dialog id="capDlg" class="cap-dlg">
+    <form method="dialog" id="capForm">
+      <h3>Caption</h3>
+      <div class="cap-stage" id="capStage">
+        <video id="capVideo" muted loop playsinline></video>
+        <canvas id="capCanvas"></canvas>
+      </div>
+      <p class="hint">Drag the caption on the video to move it.</p>
+      <textarea id="capText" rows="2" maxlength="300" placeholder="“green light” 😭"></textarea>
+      <div class="cap-styles" id="capStyles">
+        <button type="button" data-style="outline" class="cs-outline">Classic</button>
+        <button type="button" data-style="yellow" class="cs-yellow">Yellow</button>
+        <button type="button" data-style="whitebar" class="cs-whitebar">White bar</button>
+        <button type="button" data-style="blackbar" class="cs-blackbar">Black bar</button>
+      </div>
+      <label class="cap-size">Size <input type="range" id="capSize" min="0.04" max="0.16" step="0.005"></label>
+      <div class="cap-pos">
+        <button type="button" data-y="0.12">Top</button>
+        <button type="button" data-y="0.5">Middle</button>
+        <button type="button" data-y="0.85">Bottom</button>
+      </div>
+      <div class="cap-acts">
+        <button type="button" id="capRemove" class="ghost">Remove caption</button>
+        <button type="button" id="capCancel" class="ghost">Cancel</button>
+        <button type="button" id="capSave" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
   <script type="module" src="app.js"></script>
 </body>
 </html>

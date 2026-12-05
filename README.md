@@ -112,6 +112,12 @@ A clip is made when chat crosses your % line (as before), **or** when the score 
 
 For each clip, 12 frames are pulled out and OpenCV looks for faces in them. A face counts when it shows up in the same spot in several frames and it moves (faces in game icons, posters or thumbnails are still images). Then it looks for the overlay's border: the facecam frame stays put while the gameplay around it changes, so its four edges stay solid lines across all frames, unlike lines in the streamer's room. The cam box goes on top (30–50% of the height, depending on its shape) and a matching crop of the gameplay underneath, slid over so it doesn't show a slice of the cam.
 
+## Captions
+
+**Add caption** on a clip opens an editor with a live preview. Type the text (emojis work), pick a style (Classic white with a black outline, Yellow, White bar, Black bar), set the size, and drag the caption where you want it on the video. **Save** burns it into the video, so it's in the downloaded and shared file.
+
+The clip without a caption is kept, so **Edit caption** always starts from the clean video, and **Remove caption** brings it back.
+
 ## Sharing
 
 - **Share…** (phones, over HTTPS or on the same computer) sends the video file straight to TikTok, Instagram, WhatsApp, etc. through the phone's share sheet.

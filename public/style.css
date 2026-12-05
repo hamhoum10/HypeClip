@@ -198,3 +198,23 @@ textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
 .chat-file summary { cursor: pointer; }
 .chat-file input { margin-top: .5rem; }
 #offHint { margin-top: .7rem; }
+
+/* caption editor */
+.card .acts .cap { background: var(--panel2); }
+.cap-dlg { width: min(420px, 96vw); max-height: 96vh; overflow: auto; }
+.cap-stage { position: relative; height: 52vh; max-width: 100%; aspect-ratio: 9 / 16; margin: .6rem auto .2rem; background: #000; border-radius: 10px; overflow: hidden; }
+.cap-stage video, .cap-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.cap-stage canvas { cursor: ns-resize; touch-action: none; }
+.cap-dlg .hint { margin: .2rem 0 .6rem; text-align: center; }
+.cap-styles, .cap-pos, .cap-acts { display: flex; gap: .4rem; margin-top: .6rem; }
+.cap-styles button, .cap-pos button { flex: 1; border: 2px solid transparent; border-radius: 8px; padding: .45rem .2rem; font-weight: 900; font-size: .8rem; cursor: pointer; }
+.cap-styles button.on { border-color: var(--accent); }
+.cs-outline { background: #444; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+.cs-yellow { background: #444; color: #ffd400; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+.cs-whitebar { background: #fff; color: #000; }
+.cs-blackbar { background: #000; color: #fff; }
+.cap-pos button { background: var(--panel2); color: var(--text); font-weight: 600; }
+.cap-size { display: flex; align-items: center; gap: .6rem; margin-top: .6rem; color: var(--muted); }
+.cap-size input { flex: 1; }
+.cap-acts .primary { margin-top: 0; flex: 1; }
+.cap-acts .ghost { flex: 0 0 auto; padding: .7rem .8rem; }

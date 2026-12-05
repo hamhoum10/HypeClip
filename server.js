@@ -8,7 +8,7 @@ import { createJudge, describeMoment, analyzeReplay, DEFAULT_SETTINGS } from './
 import { TAG_LABELS } from './lib/signals.js';
 import { LiveSignals } from './lib/livesignals.js';
 import { analyzerStatus, analyzeAudio, analyzeFaces, stopAnalyzer } from './lib/analyzer.js';
-import { tools, videoInfo, cutFromReplay, cutFromHls, hlsReplayInput, makeThumbnail, LiveRecorder, detectFacecam, ytdlp } from './lib/media.js';
+import { tools, ffmpeg, videoInfo, cutFromReplay, cutFromHls, hlsReplayInput, makeThumbnail, LiveRecorder, detectFacecam, ytdlp } from './lib/media.js';
 import { parseUrl, twitchLiveChat, youtubeLiveChat, kickLiveChat, youtubeReplayChat, twitchReplayChat, twitchDownloaderPath, parseChatFile } from './lib/chat.js';
 import { createAuth } from './lib/auth.js';
 
@@ -108,12 +108,62 @@ async function withEncodeSlot(fn) {
   try { return await fn(); } finally { encoding--; encodeWaiters.shift()?.(); }
 }
 
-// A clip's files are always <id>.mp4 / <id>.jpg, also for clips that failed
-// half-way (those never got `file` / `thumb` set).
+// A clip's files are <id>.mp4 / <id>.jpg (also for clips that failed half-way:
+// those never got `file` / `thumb` set), plus <id>-c….mp4/.jpg with a caption.
 function removeClipFiles(clip) {
-  for (const f of [clip.id + '.mp4', clip.id + '.jpg']) {
+  let names = [];
+  try { names = fs.readdirSync(CLIPS_DIR).filter((f) => f.startsWith(clip.id + '.') || f.startsWith(clip.id + '-')); } catch { /* no folder */ }
+  for (const f of names) {
     try { fs.rmSync(path.join(CLIPS_DIR, f), { force: true }); } catch { /* in use: leave it */ }
   }
+}
+
+// Burn a caption into a clip. The browser draws the caption as a picture the
+// size of the video (so emojis and fonts look exactly like the preview); we lay
+// it over the clip without a caption, which is kept for editing again later.
+async function setCaption(clip, caption, png) {
+  const rm = (f) => { if (f) try { fs.rmSync(path.join(CLIPS_DIR, f), { force: true }); } catch { /* in use */ } };
+  const plain = { file: clip.plainFile || clip.file, thumb: clip.plainThumb || clip.thumb };
+  const old = clip.plainFile ? { file: clip.file, thumb: clip.thumb } : null;
+  if (!caption) {
+    if (!old) return clip;
+    Object.assign(clip, plain, { size: fs.statSync(path.join(CLIPS_DIR, plain.file)).size });
+    delete clip.plainFile; delete clip.plainThumb; delete clip.caption;
+  } else {
+    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(png || '');
+    if (!m) throw new Error('Missing caption picture.');
+    const name = `${clip.id}-c${Date.now().toString(36)}`;
+    const overlay = path.join(WORK_DIR, name + '.png');
+    fs.mkdirSync(WORK_DIR, { recursive: true });
+    fs.writeFileSync(overlay, Buffer.from(m[1], 'base64'));
+    const out = path.join(CLIPS_DIR, name + '.mp4');
+    try {
+      await withEncodeSlot(() => ffmpeg(['-i', path.join(CLIPS_DIR, plain.file), '-i', overlay,
+        '-filter_complex', '[1:v][0:v]scale2ref[c][v];[v][c]overlay=0:0:format=auto[o]', '-map', '[o]', '-map', '0:a?',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', out]));
+    } catch (e) {
+      rm(name + '.mp4');
+      throw new Error('Could not add the caption: ' + e.message.split('\n').pop());
+    } finally {
+      fs.rmSync(overlay, { force: true });
+    }
+    const thumb = (await makeThumbnail(out, path.join(CLIPS_DIR, name + '.jpg'))) ? name + '.jpg' : plain.thumb;
+    Object.assign(clip, { file: name + '.mp4', thumb, plainFile: plain.file, plainThumb: plain.thumb, size: fs.statSync(out).size, caption });
+  }
+  if (old) { rm(old.file); if (old.thumb !== plain.thumb) rm(old.thumb); }
+  clipUpdated(clip);
+  return clip;
+}
+
+function cleanCaption(c) {
+  if (!c || typeof c.text !== 'string' || !c.text.trim()) return null;
+  const num = (v, lo, hi, d) => (Number.isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : d);
+  return {
+    text: c.text.slice(0, 300),
+    style: ['outline', 'yellow', 'whitebar', 'blackbar'].includes(c.style) ? c.style : 'outline',
+    size: num(c.size, 0.03, 0.2, 0.075),
+    y: num(c.y, 0, 1, 0.5),
+  };
 }
 
 async function finishClip(clip, make) {
@@ -572,6 +622,17 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
     if (p === '/api/clips' && req.method === 'GET') return send(res, 200, clips);
+    const capRoute = p.match(/^\/api\/clips\/([\w]+)\/caption$/);
+    if (capRoute && req.method === 'POST') {
+      const c = clips.find((x) => x.id === capRoute[1]);
+      if (!c) return send(res, 404, { error: 'Clip not found' });
+      if (c.status !== 'ready') return send(res, 409, { error: 'The clip is not ready yet.' });
+      if (c.captioning) return send(res, 409, { error: 'Already saving a caption for this clip.' });
+      const body = await readBody(req, 40 * 1024 * 1024);
+      Object.defineProperty(c, 'captioning', { value: true, configurable: true, enumerable: false });
+      try { return send(res, 200, await setCaption(c, cleanCaption(body.caption), body.png)); }
+      finally { delete c.captioning; }
+    }
     const clipRoute = p.match(/^\/api\/clips\/([\w]+)$/);
     if (clipRoute) {
       const i = clips.findIndex((c) => c.id === clipRoute[1]);
@@ -590,7 +651,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, clips[i]);
       }
     }
-    const media = p.match(/^\/media\/([\w]+\.(mp4|jpg))$/);
+    const media = p.match(/^\/media\/([\w-]+\.(mp4|jpg))$/);
     if (media) {
       const c = clips.find((x) => x.file === media[1] || x.thumb === media[1]);
       const dl = url.searchParams.has('download') && c ? safeName(c.title) + '.mp4' : null;
