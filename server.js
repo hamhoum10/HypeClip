@@ -108,6 +108,14 @@ async function withEncodeSlot(fn) {
   try { return await fn(); } finally { encoding--; encodeWaiters.shift()?.(); }
 }
 
+// A clip's files are always <id>.mp4 / <id>.jpg, also for clips that failed
+// half-way (those never got `file` / `thumb` set).
+function removeClipFiles(clip) {
+  for (const f of [clip.id + '.mp4', clip.id + '.jpg']) {
+    try { fs.rmSync(path.join(CLIPS_DIR, f), { force: true }); } catch { /* in use: leave it */ }
+  }
+}
+
 async function finishClip(clip, make) {
   const file = path.join(CLIPS_DIR, clip.id + '.mp4');
   try {
@@ -117,6 +125,7 @@ async function finishClip(clip, make) {
     Object.assign(clip, { status: 'ready', file: clip.id + '.mp4', thumb: clip.id + '.jpg', size: fs.statSync(file).size });
   } catch (e) {
     Object.assign(clip, { status: 'error', error: e.message });
+    removeClipFiles(clip); // don't leave a half-made video behind
   }
   clipUpdated(clip);
 }
@@ -521,7 +530,7 @@ const server = http.createServer(async (req, res) => {
       if (i < 0) return send(res, 404, { error: 'Clip not found' });
       if (req.method === 'DELETE') {
         const [c] = clips.splice(i, 1);
-        for (const f of [c.file, c.thumb]) if (f) fs.rmSync(path.join(CLIPS_DIR, f), { force: true });
+        removeClipFiles(c);
         saveClips();
         emit('clip-deleted', { id: c.id });
         return send(res, 200, { ok: true });
