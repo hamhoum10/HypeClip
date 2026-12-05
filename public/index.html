@@ -78,6 +78,7 @@
           <button data-filter="live">Live</button>
           <button data-filter="offline">Replay</button>
         </div>
+        <label class="sort">Sort <select id="clipSort"><option value="new">Newest first</option><option value="best">Best first</option></select></label>
       </div>
       <div id="clipGrid" class="grid"></div>
       <p class="empty" id="clipEmpty">No clips yet. Start Live or Replay mode and they will show up here.</p>
@@ -101,6 +102,19 @@
         <div class="set toggle"><label for="s-vertical">Vertical 9:16 clips <span class="muted">(TikTok, Shorts, Reels)</span></label><input type="checkbox" id="s-vertical"></div>
         <div class="set toggle" id="facecamRow"><label for="s-facecam">Facecam on top, gameplay below <span class="muted">(when the streamer has a facecam)</span></label><input type="checkbox" id="s-facecam"></div>
         <p class="hint set-wide" id="facecamHint">For vertical clips HypeClip looks for the streamer's facecam. If there is one, it goes on top and the gameplay underneath; if not, the clip is cropped from the middle like before.</p>
+
+        <h2 class="set-wide set-title">Smarter clips</h2>
+        <p class="hint set-wide" id="signalsHint">Besides chat speed, HypeClip can listen to the stream and watch the streamer. Every moment gets a <b>hype score</b> from 0 to 100, and clips in Recap can be sorted best first.</p>
+        <p class="hint set-wide warn" id="signalsOff" hidden></p>
+        <div class="set toggle signal"><label for="s-useSound">🔊 Listen to the sound <span class="muted">(loud moments, laughing, screaming, cheering)</span></label><input type="checkbox" id="s-useSound"></div>
+        <div class="set toggle signal"><label for="s-useFace">😲 Watch the streamer's face <span class="muted">(big smile, jaw drop, wide eyes)</span></label><input type="checkbox" id="s-useFace"></div>
+        <div class="set toggle"><label for="s-useWords">💬 Read what chat says <span class="muted">(KEKW, LMAO, POG, "clip it"…)</span></label><input type="checkbox" id="s-useWords"></div>
+        <div class="set toggle"><label for="s-ignoreRaids">🚫 Ignore raids and gift-sub floods <span class="muted">(Twitch live)</span></label><input type="checkbox" id="s-ignoreRaids"></div>
+        <div class="set big signal">
+          <label for="s-scoreToClip">Also clip when the hype score reaches</label>
+          <div class="range-row"><input type="range" id="s-scoreToClip" min="30" max="100" step="5"><output data-for="scoreToClip"></output><span>/ 100</span></div>
+          <p class="hint">Catches moments chat is slow to react to, like a big laugh or a scream. Only when the sound or face backs it up. A loud laugh alone is about 75; a chat spike alone 75; everything at once close to 100. 100 = off.</p>
+        </div>
         <div class="set-actions">
           <button type="button" class="ghost" id="setReset">Reset to defaults</button>
           <span class="saved" id="setSaved">Saved</span>

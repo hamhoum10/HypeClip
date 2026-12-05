@@ -1,11 +1,12 @@
 # HypeClip
 
-Automatically clips the best moments of a stream by watching the chat. When chat suddenly moves much faster than its average, something just happened, so HypeClip saves a clip of it.
+Automatically clips the best moments of a stream. It watches the chat (when chat suddenly moves much faster than its average, something just happened), and it can also listen to the stream (laughing, screaming, cheering, loud moments) and watch the streamer's face (big smile, jaw drop, wide eyes). Every clip gets a **hype score** so the best ones come first.
 
 - **Live mode**: press *Start live clipping* and paste one or more Twitch channel links (one per line). Each streamer gets its own card with a live chart and a Stop button; add more any time with *Add another streamer*. HypeClip records every stream and watches every chat separately; whenever a chat's speed jumps above that chat's own average by your %, it saves a clip of that stream.
 - **Replay mode**: paste a past stream. HypeClip reads the whole chat replay, finds every hype moment, and cuts those parts out of the video.
 - **Recap**: all your clips with a player, how much chat jumped, what chat was spamming, and Share / Download / open-at-the-moment buttons.
 - **Settings**: the % (how much faster than average counts as hype), clip length before/after, cooldown between clips, and vertical 9:16 export for TikTok / Shorts / Reels.
+- **Smarter clips** (Settings): sound, face and chat-word signals, ignoring raids and gift-sub floods, and a hype score that can clip a moment on its own (a big laugh or a scream that chat is slow to react to). Recap shows badges like 😂 laughing, 😱 screaming, 😲 jaw drop, and can sort *Best first*.
 - **Facecam on top**: in vertical clips, when the streamer has a facecam, HypeClip puts the cam on top and the gameplay underneath (like most TikTok / Shorts clips). No facecam: the clip is cropped from the middle. Whole stream is a camera (just chatting): the crop follows the face. Can be turned off in Settings.
 
 ## Setup
@@ -16,6 +17,12 @@ Needs on the computer that runs it:
 - [ffmpeg](https://ffmpeg.org/download.html) on PATH
 - yt-dlp: `pip install -U "yt-dlp[default]"` (found automatically even when pip's Scripts folder is not on PATH; or set `YTDLP` to its path)
 - Optional, for the facecam layout: Python with OpenCV 4: `pip install "opencv-python-headless<5"` (OpenCV 5 dropped the face detector used here). Found automatically; or set `HYPECLIP_PYTHON`.
+- Optional, for the sound and face signals: MediaPipe and two small models (about 8 MB, from Google's MediaPipe model storage):
+  ```bash
+  pip install mediapipe "opencv-contrib-python<5"
+  npm run get-models
+  ```
+  (MediaPipe installs OpenCV 5 by default; the second package keeps OpenCV 4. If you had `opencv-python-headless` installed, uninstall it first so only one OpenCV is left.) Without these, HypeClip works on chat alone and says so in Settings.
 
 ```bash
 npm start
@@ -57,6 +64,26 @@ messages now  >=  average × (1 + threshold% / 100)    and    messages now >= mi
 
 and the last clip was more than *cooldown* seconds ago. Chat reacts after something happens, so the clip covers 25 s before the spike and 10 s after (configurable). Live mode and Replay mode use the same code, so a setting behaves the same in both.
 
+## Smarter clips: sound, face and chat words (`lib/signals.js`, `lib/analyzer.py`)
+
+Each moment gets a part score from 0 to 1 for:
+
+| part | what it measures |
+|---|---|
+| 💬 chat | chat speed vs its average (1 = at your % line) |
+| 🗨️ words | share of chat that laughs or hypes: KEKW, LUL, LMAO, 😂, POG, W, "clip it", "no way"… |
+| 🔊 loud | how much louder than the last 2 minutes |
+| 😂 sound | laughter, screaming / yelling, cheering / applause, or a gasp, heard by Google's YAMNet sound model |
+| 😲 face | smile, jaw open, eyes wide, compared with this streamer's own normal face (MediaPipe face landmarks) |
+
+They add up as independent evidence: `score = 1 − (1 − .75·chat)(1 − .35·words)(1 − .35·loud)(1 − .6·sound)(1 − .45·face)`. A chat spike alone is 75, a big laugh alone 60, a laugh that is also loud 74, everything at once close to 100. A part that is off or has no data (no facecam) adds nothing and never lowers the score.
+
+A clip is made when chat crosses your % line (as before), **or** when the score stays at or above *hype score* (default 65) for 2 seconds **and** the sound or the face backs it up. Chat words alone never make a clip on their own, so your % still decides chat-only moments. One clip per hype moment: the score has to drop before it can clip again.
+
+- **Live**: every 4-second piece of the recording is listened to and, if a face is found, looked at twice a second (the facecam is looked for again every 5 minutes). This runs a few seconds behind, so decisions are made a few seconds late; the clip still covers the right moment. With many streamers at once, faces are skipped while it catches up.
+- **Replay**: only the audio of the whole video is downloaded and listened to (about 30x faster than real time), then chat and sound are combined. Faces are checked on each finished clip to raise its score and add badges.
+- **Raids and gift subs** (Twitch live): a raid or a bomb of 5+ gifted subs floods chat with no real reaction. For 30–45 s after one, chat speed and chat words count as zero.
+
 ## How the facecam is found (`lib/facecam.py`, `lib/layout.js`)
 
 For each clip, 12 frames are pulled out and OpenCV looks for faces in them. A face counts when it shows up in the same spot in several frames and it moves (faces in game icons, posters or thumbnails are still images). Then it looks for the overlay's border: the facecam frame stays put while the gameplay around it changes, so its four edges stay solid lines across all frames, unlike lines in the streamer's room. The cam box goes on top (30–50% of the height, depending on its shape) and a matching crop of the gameplay underneath, slid over so it doesn't show a slice of the cam.
@@ -77,4 +104,4 @@ Posting the video directly to TikTok / YouTube / Instagram from the app would ne
 - At most 2 clips are encoded at the same time (`HYPECLIP_ENCODES`); the rest wait their turn.
 - When a stream changes mid-recording (ad break, streamer reconnects) HypeClip restarts that recording by itself; a clip that falls right on that moment can be a few seconds short.
 - Twitch ads shown to logged-out viewers can end up in live clips.
-- `npm test` runs the detector and chat-parser tests.
+- `npm test` runs the detector, hype score and chat-parser tests.

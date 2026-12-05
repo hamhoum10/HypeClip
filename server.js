@@ -4,8 +4,11 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { SpikeDetector, analyzeReplay, DEFAULT_SETTINGS } from './lib/detector.js';
-import { tools, videoInfo, cutFromReplay, makeThumbnail, LiveRecorder } from './lib/media.js';
+import { createJudge, describeMoment, analyzeReplay, DEFAULT_SETTINGS } from './lib/detector.js';
+import { TAG_LABELS } from './lib/signals.js';
+import { LiveSignals } from './lib/livesignals.js';
+import { analyzerStatus, analyzeAudio, analyzeFaces, stopAnalyzer } from './lib/analyzer.js';
+import { tools, videoInfo, cutFromReplay, makeThumbnail, LiveRecorder, detectFacecam, ytdlp } from './lib/media.js';
 import { parseUrl, twitchLiveChat, youtubeReplayChat, parseChatFile } from './lib/chat.js';
 import { createAuth } from './lib/auth.js';
 
@@ -37,15 +40,15 @@ saveClips();
 
 const SETTING_LIMITS = {
   thresholdPct: [10, 2000], windowSec: [3, 60], baselineSec: [30, 900], minMessages: [1, 1000],
-  cooldownSec: [5, 600], beforeSec: [3, 120], afterSec: [0, 60],
+  cooldownSec: [5, 600], beforeSec: [3, 120], afterSec: [0, 60], scoreToClip: [30, 100],
 };
+const SETTING_FLAGS = ['vertical', 'facecam', 'useSound', 'useFace', 'useWords', 'ignoreRaids'];
 function cleanSettings(input) {
   const out = { ...settings };
   for (const [k, [lo, hi]] of Object.entries(SETTING_LIMITS)) {
     if (input[k] !== undefined && Number.isFinite(+input[k])) out[k] = Math.min(hi, Math.max(lo, Math.round(+input[k])));
   }
-  if (input.vertical !== undefined) out.vertical = !!input.vertical;
-  if (input.facecam !== undefined) out.facecam = !!input.facecam;
+  for (const k of SETTING_FLAGS) if (input[k] !== undefined) out[k] = !!input[k];
   return out;
 }
 
@@ -80,7 +83,20 @@ function momentLink(src, sec) {
   if (src.platform === 'youtube') { const u = new URL(src.url); u.searchParams.set('t', t + 's'); return u.href; }
   return src.url;
 }
-const label = (stats) => (stats.topWords?.length ? stats.topWords.map((w) => w.word).slice(0, 2).join(' ') : 'Hype moment');
+// Clip title: what the stream did (for sound/face clips) or what chat said.
+const AV_TAGS = ['laugh', 'scream', 'cheer', 'gasp', 'shock', 'smile', 'surprise', 'loud'];
+function label(sp) {
+  const av = sp.reason === 'score' && AV_TAGS.find((t) => sp.tags?.includes(t));
+  if (av) return TAG_LABELS[av].replace(/^\S+\s/, '').replace(/^./, (c) => c.toUpperCase());
+  return sp.topWords?.length ? sp.topWords.map((w) => w.word).slice(0, 2).join(' ') : 'Hype moment';
+}
+// What we keep about a moment on the clip.
+const momentStats = (sp) => ({
+  messages: sp.messages, baseline: sp.baseline == null ? null : +sp.baseline.toFixed(1),
+  increasePct: sp.increasePct, topWords: sp.topWords,
+});
+const hypeInfo = (sp) => ({ score: sp.score, parts: sp.parts, tags: sp.tags, reason: sp.reason });
+const tagText = (tags) => (tags || []).map((t) => TAG_LABELS[t]).filter(Boolean).join(', ');
 
 // Several streamers can spike at the same moment: encode at most 2 clips at once.
 const ENCODE_SLOTS = Number(process.env.HYPECLIP_ENCODES) || 2;
@@ -129,10 +145,11 @@ async function startLive(rawUrl) {
   if ([...lives.values()].some((x) => x.channel === p.channel)) throw new Error(`${p.channel} is already being clipped.`);
   if (lives.size >= MAX_LIVE) throw new Error(`You can clip up to ${MAX_LIVE} streamers at once. Stop one first.`);
   const s = { ...settings };
-  const det = new SpikeDetector(s);
+  const judge = createJudge(s);
+  const { det, meter } = judge;
   const session = {
     id: newId(), url: p.url, channel: p.channel, status: 'Starting…', startedAt: Date.now(), clipIds: [],
-    recording: false, settings: s, det, history: [],
+    recording: false, settings: s, judge, history: [],
   };
   lives.set(session.id, session);
   emitLive();
@@ -142,6 +159,11 @@ async function startLive(rawUrl) {
     keepSec: s.beforeSec + s.afterSec + 120,
     onLog: (m) => setSession(session, { status: m }),
     onError: (e) => setSession(session, { recording: false, error: e.message, status: 'Video recording stopped (the stream may have ended). New clips cannot be made.' }),
+    onSegment: (seg) => session.signals?.push(seg),
+  });
+  session.signals = new LiveSignals({
+    id: session.id, meter, recorder: session.recorder, settings: s, workDir: WORK_DIR,
+    onLog: (m) => emit('log', { id: session.id, text: m }),
   });
   try {
     await session.recorder.start();
@@ -155,17 +177,45 @@ async function startLive(rawUrl) {
 
   session.chat = twitchLiveChat(p.channel, {
     onMessage: (t, text) => det.push(t / 1000, text),
+    onFlood: (t, f) => {
+      meter.addQuiet(t / 1000 - 2, t / 1000 + f.sec, f.kind);
+      if (s.ignoreRaids) {
+        const what = f.kind === 'raid' ? `Raid with ${f.viewers.toLocaleString()} viewers` : `${f.gifts} gifted subs`;
+        emit('log', { id: session.id, text: `${what} — ignoring the chat flood for ${Math.round(f.sec)} s` });
+      }
+    },
     onStatus: (m) => emit('log', { id: session.id, text: m }),
     onError: (e) => setSession(session, { error: e.message, status: e.message }),
   });
 
+  // Every second: count chat, then decide about the moment the sound/face
+  // check has caught up to (a few seconds behind, or now if it is off).
+  let chatSec = null;
+  let decidedSec = null;
+  let r = null;
   session.tick = setInterval(() => {
-    const r = det.evaluate(Date.now() / 1000);
-    const point = { t: Date.now(), current: r.current, baseline: r.baseline, trigger: r.trigger, warm: r.warm };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (chatSec === null) chatSec = nowSec - 1;
+    for (let t = chatSec + 1; t <= nowSec; t++) { r = det.evaluate(t); meter.addChat(t, r); }
+    chatSec = nowSec;
+    const sig = session.signals;
+    const ready = sig.enabled ? Math.floor(sig.until) - 2 : nowSec;
+    const target = Math.max(nowSec - 40, Math.min(nowSec, ready));
+    if (decidedSec === null) decidedSec = target - 1;
+    for (let t = decidedSec + 1; t <= target; t++) {
+      const m = meter.decide(t);
+      if (m) onLiveSpike(session, describeMoment(judge, m));
+    }
+    decidedSec = Math.max(decidedSec, target);
+    if (nowSec % 60 === 0) meter.prune(nowSec);
+    const hype = meter.scoreAt(decidedSec);
+    const point = {
+      t: Date.now(), current: r.current, baseline: r.baseline, trigger: r.trigger, warm: r.warm,
+      score: hype.score, parts: hype.parts, muted: hype.muted, delay: nowSec - decidedSec,
+    };
     session.history.push(point);
     if (session.history.length > 300) session.history.shift();
     emit('tick', { id: session.id, ...point });
-    if (r.spike) onLiveSpike(session, r.spike);
   }, 1000);
   return sessionView(session);
 }
@@ -175,18 +225,21 @@ function onLiveSpike(session, spike) {
   const atMs = spike.at * 1000;
   const fromMs = atMs - s.beforeSec * 1000;
   const toMs = atMs + s.afterSec * 1000;
-  const stats = { messages: spike.messages, baseline: +spike.baseline.toFixed(1), increasePct: spike.increasePct, topWords: spike.topWords };
   const clip = {
     id: newId(), mode: 'live', status: 'processing', createdAt: Date.now(),
-    title: `${label(stats)} — ${session.channel}`,
+    title: `${label(spike)} — ${session.channel}`,
     source: { platform: 'twitch', url: session.url, title: session.channel, channel: session.channel },
-    momentAt: atMs, duration: s.beforeSec + s.afterSec, vertical: s.vertical, stats, link: session.url,
+    momentAt: atMs, duration: s.beforeSec + s.afterSec, vertical: s.vertical, stats: momentStats(spike),
+    ...hypeInfo(spike), link: session.url,
   };
   clips.unshift(clip);
   session.clipIds.push(clip.id);
   clipUpdated(clip);
   emitLive();
-  emit('log', { id: session.id, hype: true, text: `Hype detected (${stats.increasePct == null ? 'chat exploded' : '+' + stats.increasePct + '%'}) — clipping…` });
+  const why = spike.reason === 'score'
+    ? `hype score ${spike.score}${spike.tags.length ? ': ' + tagText(spike.tags) : ''}`
+    : spike.increasePct == null ? 'chat exploded' : `chat +${spike.increasePct}%${spike.tags.length ? ', ' + tagText(spike.tags) : ''}`;
+  emit('log', { id: session.id, hype: true, text: `Hype detected (${why}) — clipping…` });
 
   const rec = session.recorder;
   if (!session.recording) {
@@ -213,6 +266,7 @@ function stopLive(id) {
   lives.delete(id);
   clearInterval(session.tick);
   session.chat?.close();
+  session.signals?.stop();
   // Give clips that are waiting for video a moment to finish before stopping the recorder.
   const pending = () => clips.some((c) => session.clipIds.includes(c.id) && c.status === 'processing');
   const started = Date.now();
@@ -258,21 +312,33 @@ async function startOffline(rawUrl, chatText) {
     if (job.cancelled) return;
     if (messages.length < 20) throw new Error(`Only found ${messages.length} chat messages — not enough to find hype moments.`);
 
-    updJob(job, { step: `Analyzing ${messages.length.toLocaleString()} chat messages…` });
-    const { spikes, timeline } = analyzeReplay(messages, s);
+    let sound = [];
+    if (s.useSound && analyzerStatus.available) {
+      try {
+        sound = await replaySound(p.url, info.duration, path.join(WORK_DIR, 'job-' + job.id), (m) => updJob(job, { step: m }));
+      } catch (e) {
+        if (job.cancelled) return;
+        updJob(job, { step: `Could not listen to the sound (${e.message}); using chat only.` });
+      }
+      if (job.cancelled) return;
+    }
+
+    updJob(job, { step: `Analyzing ${messages.length.toLocaleString()} chat messages${sound.length ? ' and the sound' : ''}…` });
+    const { spikes, timeline, judge } = analyzeReplay(messages, s, { sound });
     updJob(job, {
-      timeline, spikes: spikes.map((x) => ({ at: x.at, increasePct: x.increasePct })),
+      timeline, spikes: spikes.map((x) => ({ at: x.at, increasePct: x.increasePct, score: x.score })),
       step: spikes.length ? `Found ${spikes.length} hype moment${spikes.length > 1 ? 's' : ''}. Cutting clips…` : 'No hype moments found. Try a lower % in Settings.',
     });
 
     const pending = spikes.map((sp) => {
       const start = Math.max(0, sp.at - s.beforeSec);
-      const stats = { messages: sp.messages, baseline: +sp.baseline.toFixed(1), increasePct: sp.increasePct, topWords: sp.topWords };
       const clip = {
         id: newId(), mode: 'offline', status: 'processing', createdAt: Date.now(),
-        title: `${label(stats)} — ${info.title}`.slice(0, 140), source: src, momentAt: sp.at, momentLabel: hms(sp.at),
-        start, duration: sp.at + s.afterSec - start, vertical: s.vertical, stats, link: momentLink(src, start), jobId: job.id,
+        title: `${label(sp)} — ${info.title}`.slice(0, 140), source: src, momentAt: sp.at, momentLabel: hms(sp.at),
+        start, duration: sp.at + s.afterSec - start, vertical: s.vertical, stats: momentStats(sp), ...hypeInfo(sp),
+        link: momentLink(src, start), jobId: job.id,
       };
+      Object.defineProperty(clip, 'chatAt', { value: sp.chatAt, enumerable: false });
       clips.unshift(clip);
       job.clipIds.push(clip.id);
       clipUpdated(clip);
@@ -283,11 +349,48 @@ async function startOffline(rawUrl, chatText) {
       if (job.cancelled) { Object.assign(clip, { status: 'error', error: 'Cancelled.' }); clipUpdated(clip); continue; }
       updJob(job, { step: `Cutting clip ${i + 1} of ${pending.length} (at ${clip.momentLabel})…`, progress: i / pending.length });
       await finishClip(clip, (file) => cutFromReplay(p.url, clip.start, clip.duration, file, clipOpts(s)));
+      if (s.useFace && clip.status === 'ready' && analyzerStatus.available && !job.cancelled) {
+        // Look at the streamer's face in the finished clip and score it again.
+        try {
+          const file = path.join(CLIPS_DIR, clip.file);
+          const det = await detectFacecam(['-i', file], [], clip.duration, WORK_DIR);
+          const where = det.kind === 'facecam' ? { box: det.cam, face: det.face } : det.kind === 'camera' ? { box: null, face: det.face } : null;
+          if (where) {
+            judge.meter.addFaces(await analyzeFaces(['-i', file], clip.start, where, WORK_DIR, { fps: 2 }));
+            const r = judge.meter.scoreAt(clip.chatAt);
+            Object.assign(clip, { score: Math.max(clip.score, r.score), parts: r.parts, tags: [...new Set([...clip.tags, ...r.tags])] });
+            clipUpdated(clip);
+          }
+        } catch { /* the clip is fine without it */ }
+      }
     }
     updJob(job, { done: true, progress: 1, step: job.cancelled ? 'Cancelled.' : spikes.length ? `Done — ${spikes.length} clip${spikes.length > 1 ? 's' : ''} in Recap.` : job.step });
   })().catch((e) => updJob(job, { done: true, error: e.message, step: 'Failed: ' + e.message }))
     .finally(() => fs.rmSync(path.join(WORK_DIR, 'job-' + job.id), { recursive: true, force: true }));
   return jobView(job);
+}
+
+// Whole-video sound for a replay: download only the audio, then listen to it.
+async function replaySound(url, duration, dir, onStep) {
+  fs.mkdirSync(dir, { recursive: true });
+  onStep('Downloading the sound to listen for laughs and screams…');
+  let last = 0;
+  await ytdlp(['-f', 'bestaudio/worstaudio/worst', '--no-playlist', '--no-warnings', '--no-part', '-o', path.join(dir, 'audio.%(ext)s'), url], {
+    timeoutMs: 2 * 60 * 60 * 1000,
+    onLine: (l) => {
+      const pct = l.match(/\[download\]\s+([\d.]+)%/);
+      if (pct && Date.now() - last > 3000) { last = Date.now(); onStep(`Downloading the sound… ${Math.round(+pct[1])}%`); }
+    },
+  });
+  const name = fs.readdirSync(dir).find((f) => /^audio\.\w+$/.test(f));
+  if (!name) throw new Error('no audio');
+  const file = path.join(dir, name);
+  onStep(`Listening to ${duration ? hms(duration) : 'the video'} of sound (about ${Math.max(1, Math.round((duration || 600) / 1800))} min)…`);
+  try {
+    return await analyzeAudio(['-i', file], 0, dir, { timeoutMs: Math.max(600000, (duration || 3600) * 200) });
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
 }
 
 // ---------- HTTP ----------
@@ -373,7 +476,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/status' && req.method === 'GET') {
       return send(res, 200, {
-        tools: { ytdlp: !!tools.ytdlp, ffmpeg: !!tools.ffmpeg, facecam: !!tools.python }, settings, live: liveState(),
+        tools: { ytdlp: !!tools.ytdlp, ffmpeg: !!tools.ffmpeg, facecam: !!tools.python, signals: analyzerStatus.available, signalsProblem: analyzerStatus.problem },
+        settings, live: liveState(),
         jobs: [...jobs.values()].map(jobView).reverse(), lan: lanUrls(),
       });
     }
@@ -452,6 +556,7 @@ server.listen(PORT, '0.0.0.0', () => {
   if (!tools.ytdlp) console.log('! yt-dlp not found — run: pip install -U yt-dlp');
   if (!auth.hasPassword()) console.log('! No password set: HypeClip only works on this PC. To use it from your phone or online, run: npm run set-password');
   if (!tools.python) console.log('! Python + OpenCV not found — vertical clips will not get the facecam on top. Run: pip install "opencv-python-headless<5"');
+  else if (!analyzerStatus.available) console.log(`! Sound/face signals off: ${analyzerStatus.problem}`);
 });
 
-process.on('SIGINT', () => { stopAllLive(); setTimeout(() => process.exit(0), 300); });
+process.on('SIGINT', () => { stopAllLive(); stopAnalyzer(); setTimeout(() => process.exit(0), 300); });

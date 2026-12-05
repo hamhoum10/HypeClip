@@ -21,7 +21,14 @@ const hms = (s) => {
 };
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-const state = { settings: {}, clips: [], jobs: new Map(), filter: 'all', seen: Number(localStorage.seenClips || 0) };
+const state = { settings: {}, clips: [], jobs: new Map(), filter: 'all', sort: localStorage.clipSort || 'new', seen: Number(localStorage.seenClips || 0) };
+// Same labels as lib/signals.js
+const TAG_LABELS = {
+  chat: '💬 chat spike', 'chat-laugh': '😂 chat laughing', 'chat-hype': '🔥 chat hyped', loud: '🔊 loud',
+  laugh: '😂 laughing', scream: '😱 screaming', cheer: '👏 cheering', gasp: '😮 gasp',
+  smile: '😄 big smile', shock: '😲 jaw drop', surprise: '👀 wide eyes',
+};
+const METERS = [['chat', '💬', 'Chat speed'], ['words', '🗨️', 'Chat words'], ['loud', '🔊', 'Loud'], ['sound', '😂', 'Laugh / scream'], ['face', '😲', 'Face']];
 
 // ---------- tabs ----------
 function showTab(name) {
@@ -96,8 +103,12 @@ function sessionCard(d) {
       <div><b class="s-trig">–</b><span>clip at</span></div>
       <div><b class="s-clips">0</b><span>clips</span></div>
     </div>
+    <div class="hype">
+      <div class="hype-score" title="Hype score of the latest moment checked (0–100)"><b class="s-score">–</b><span>hype</span></div>
+      <div class="meters">${METERS.map(([k, ico, name]) => `<div class="meter off" data-k="${k}" title="${name}"><span>${ico} ${name}</span><i><u></u></i></div>`).join('')}</div>
+    </div>
     <canvas></canvas>
-    <div class="legend"><i class="l-now"></i>chat now <i class="l-avg"></i>average <i class="l-trig"></i>clip line</div>
+    <div class="legend"><i class="l-now"></i>chat now <i class="l-avg"></i>average <i class="l-trig"></i>clip line <span class="muted-note"></span></div>
     <ul class="log"></ul>`;
   $('.stop', el).addEventListener('click', async () => {
     if (!confirm(`Stop clipping ${d.channel}?`)) return;
@@ -150,6 +161,17 @@ function onTick(p) {
   $('.s-now', x.el).textContent = p.current;
   $('.s-avg', x.el).textContent = p.baseline == null ? '–' : p.baseline.toFixed(1);
   $('.s-trig', x.el).textContent = !p.warm || p.trigger == null ? 'warming' : Math.ceil(p.trigger);
+  if (p.score != null) {
+    const sc = $('.s-score', x.el);
+    sc.textContent = p.score;
+    sc.classList.toggle('high', p.score >= (state.settings.scoreToClip ?? 65));
+    for (const m of $$('.meter', x.el)) {
+      const v = p.parts?.[m.dataset.k];
+      m.classList.toggle('off', v == null);
+      $('u', m).style.width = Math.round((v || 0) * 100) + '%';
+    }
+    $('.muted-note', x.el).textContent = p.muted ? `· ${p.muted}: chat ignored` : p.delay > 3 ? `· meters ${p.delay}s behind (sound/face check)` : '';
+  }
   drawSession(x);
 }
 function drawSession(x) {
@@ -255,6 +277,8 @@ function renderJob(j) {
 }
 
 // ---------- recap ----------
+$('#clipSort').value = state.sort;
+$('#clipSort').addEventListener('change', (e) => { state.sort = localStorage.clipSort = e.target.value; renderClips(); });
 $$('.filters button').forEach((b) => b.addEventListener('click', () => {
   state.filter = b.dataset.filter;
   $$('.filters button').forEach((x) => x.classList.toggle('on', x === b));
@@ -273,6 +297,8 @@ function clipCard(c) {
   el.id = 'clip-' + c.id;
   const when = c.mode === 'live' ? clock(c.momentAt) : 'at ' + (c.momentLabel || hms(c.momentAt));
   const pct = c.stats?.increasePct;
+  const why = c.reason === 'score' ? 'sound / face' : pct == null ? 'chat exploded' : '+' + pct + '% chat';
+  const tags = (c.tags || []).filter((t) => t !== 'chat' && TAG_LABELS[t]);
   const media = c.status === 'ready'
     ? `<video src="/media/${c.file}" poster="/media/${c.thumb}" controls preload="none" playsinline></video>`
     : c.status === 'processing'
@@ -284,7 +310,9 @@ function clipCard(c) {
       <div class="title" contenteditable="true" spellcheck="false" title="Click to rename">${esc(c.title)}</div>
       <div class="meta">
         <span class="tag ${c.mode === 'live' ? 'live' : ''}">${c.mode === 'live' ? 'LIVE' : 'REPLAY'}</span>
-        <span class="tag hot">${pct == null ? 'chat exploded' : '+' + pct + '% chat'}</span>
+        ${c.score != null ? `<span class="tag score ${c.score >= 80 ? 'top' : ''}" title="Hype score (0–100)">Hype ${c.score}</span>` : ''}
+        <span class="tag hot">${why}</span>
+        ${tags.map((t) => `<span class="tag sig">${TAG_LABELS[t]}</span>`).join('')}
         <span class="tag">${esc(when)}</span>
         <span class="tag">${Math.round(c.duration)}s</span>
         ${c.layout === 'facecam' ? '<span class="tag">facecam on top</span>' : c.layout === 'camera' ? '<span class="tag">follows face</span>' : ''}
@@ -314,12 +342,13 @@ function clipCard(c) {
 
 function renderClips() {
   const list = state.clips.filter((c) => state.filter === 'all' || c.mode === state.filter);
+  if (state.sort === 'best') list.sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.createdAt - a.createdAt);
   const grid = $('#clipGrid');
   // Keep cards whose clip did not change, so playing videos are not interrupted.
   const keep = new Map($$('.card', grid).map((el) => [el.id, el]));
   const frag = document.createDocumentFragment();
   for (const c of list) {
-    const key = c.status + c.title;
+    const key = c.status + c.title + c.score + (c.tags || []).join();
     let el = keep.get('clip-' + c.id);
     if (!el || el.dataset.key !== key) { el = clipCard(c); el.dataset.key = key; }
     frag.append(el);
@@ -365,14 +394,14 @@ $('#shCopy').addEventListener('click', async () => {
 });
 
 // ---------- settings ----------
-const FIELDS = ['thresholdPct', 'beforeSec', 'afterSec', 'windowSec', 'baselineSec', 'minMessages', 'cooldownSec'];
+const FIELDS = ['thresholdPct', 'beforeSec', 'afterSec', 'windowSec', 'baselineSec', 'minMessages', 'cooldownSec', 'scoreToClip'];
+const FLAGS = ['vertical', 'facecam', 'useSound', 'useFace', 'useWords', 'ignoreRaids'];
 function fillSettings(s) {
   state.settings = s;
   for (const k of FIELDS) { const el = $('#s-' + k); if (document.activeElement !== el) el.value = s[k]; }
-  $('#s-vertical').checked = !!s.vertical;
-  $('#s-facecam').checked = s.facecam !== false;
+  for (const k of FLAGS) $('#s-' + k).checked = !!s[k];
   $('#facecamRow').classList.toggle('dim', !s.vertical);
-  $('output[data-for=thresholdPct]').textContent = s.thresholdPct;
+  $$('output[data-for]').forEach((o) => (o.textContent = s[o.dataset.for]));
   $$('.thrVal').forEach((e) => (e.textContent = s.thresholdPct));
   $$('.winVal').forEach((e) => (e.textContent = s.windowSec));
 }
@@ -380,7 +409,8 @@ let saveTimer;
 function saveSettings() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    const body = { vertical: $('#s-vertical').checked, facecam: $('#s-facecam').checked };
+    const body = {};
+    for (const k of FLAGS) body[k] = $('#s-' + k).checked;
     for (const k of FIELDS) body[k] = Number($('#s-' + k).value);
     fillSettings(await api('/api/settings', { method: 'PUT', body }));
     $('#setSaved').classList.add('show');
@@ -388,7 +418,7 @@ function saveSettings() {
   }, 350);
 }
 $('#setForm').addEventListener('input', (e) => {
-  if (e.target.id === 's-thresholdPct') $('output[data-for=thresholdPct]').textContent = e.target.value;
+  if (e.target.type === 'range') $(`output[data-for=${e.target.id.slice(2)}]`).textContent = e.target.value;
   saveSettings();
 });
 $('#setForm').addEventListener('submit', (e) => e.preventDefault());
@@ -400,6 +430,11 @@ async function init() {
   fillSettings(s.settings);
   const miss = [!s.tools.ffmpeg && 'ffmpeg', !s.tools.ytdlp && 'yt-dlp'].filter(Boolean);
   if (!s.tools.facecam) $('#facecamHint').textContent = 'Facecam detection needs Python with OpenCV on the computer running HypeClip: pip install "opencv-python-headless<5". Until then vertical clips are cropped from the middle.';
+  if (!s.tools.signals) {
+    $('#signalsOff').hidden = false;
+    $('#signalsOff').textContent = `Sound and face checks are off on this computer: ${s.tools.signalsProblem}. See the README (pip install mediapipe, npm run get-models). Chat words and raid filtering still work.`;
+    $$('.set.signal').forEach((el) => el.classList.add('dim'));
+  }
   if (miss.length) {
     $('#toolWarn').hidden = false;
     $('#toolWarn').textContent = `Missing on the computer running HypeClip: ${miss.join(' and ')}. Clips can't be made until it's installed (see README).`;
